@@ -1,7 +1,7 @@
 {
   "name": "gambleplus",
   "productName": "GamblePlus",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Desktop PostgreSQL client",
   "author": "gambleplus",
   "private": true,
@@ -65,6 +65,7 @@
     "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "sql-formatter": "^15.10.1",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^4.1.12"

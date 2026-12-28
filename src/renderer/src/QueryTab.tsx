@@ -4,15 +4,16 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
-import { IconDeviceFloppy, IconHistory, IconPlayerPlay, IconPlayerStop } from '@tabler/icons-react';
+import { IconAlignLeft, IconDeviceFloppy, IconHistory, IconPlayerPlay, IconPlayerStop, IconRoute } from '@tabler/icons-react';
 import { basicSetup, EditorView } from 'codemirror';
 import { useEffect, useRef, useState } from 'react';
+import { formatSql } from '../../shared/format';
 import { splitSql, statementAt } from '../../shared/sql';
 import type { IHistoryItem, IRelation, IRunResult, ISavedQuery, TExportFormat } from '../../shared/types';
 import { api, messageOf } from './api';
 import { DataGrid } from './DataGrid';
 import { ExportButtons } from './TableTab';
-import { Modal } from './ui';
+import { Modal, popup } from './ui';
 
 const JSON_TYPES: Record<number, string> = { 114: 'json', 3802: 'jsonb' };
 const LIMITS = [500, 1000, 5000, 20_000];
@@ -45,6 +46,8 @@ function language(relations: IRelation[]) {
 
 interface IProps {
   tabId: string;
+  initialSql: string;
+  onSql: (sql: string) => void;
   connectionId: string;
   active: boolean;
   writable: boolean;
@@ -77,20 +80,62 @@ export function QueryTab(props: IProps) {
     if (!props.writable) setInTransaction(false);
   }, [props.writable]);
 
+  /** The selection, or else the statement at the cursor. */
+  const pick = () => {
+    const { doc, selection } = editor.current!.state;
+    const { from, to, empty, head } = selection.main;
+    const text = doc.toString();
+    const target = empty ? statementAt(text, head) : { text: text.slice(from, to), from };
+    if (target && splitSql(target.text).length) return target;
+    if (text.trim()) setError('Cursor ไม่ได้อยู่ในคำสั่งไหนชัดเจน วาง cursor ในคำสั่งหรือเลือกข้อความก่อน');
+  };
+
   const run = async (all: boolean) => {
     const view = editor.current;
     if (!view || running) return;
     const doc = view.state.doc.toString();
-    const { from, to, empty, head } = view.state.selection.main;
-    const target = all
-      ? { text: doc, from: 0 }
-      : empty
-        ? statementAt(doc, head)
-        : { text: doc.slice(from, to), from };
-    if (!target || !splitSql(target.text).length) {
-      if (doc.trim()) setError('Cursor ไม่ได้อยู่ในคำสั่งไหนชัดเจน วาง cursor ในคำสั่งหรือเลือกข้อความก่อน');
-      return;
+    const target = all ? { text: doc, from: 0 } : pick();
+    if (target && splitSql(target.text).length) await execute(target);
+  };
+
+  const explain = async (analyze: boolean) => {
+    const target = !running && pick();
+    if (!target) return;
+    const statements = splitSql(target.text);
+    if (statements.length > 1) return setError('Explain ได้ทีละคำสั่ง');
+    const [{ text, from, head }] = statements;
+    const body = text.slice(head - from);
+    if (/^explain\b/i.test(body)) return setError('คำสั่งนี้เป็น EXPLAIN อยู่แล้ว กด Run ได้เลย');
+    // Always asked: the text cannot show whether a function or view writes.
+    if (analyze && props.writable) {
+      const ok = await api.confirm('ANALYZE จะรันคำสั่งนี้จริง', 'ถ้าคำสั่งหรือ function ที่เรียกแก้ข้อมูล ข้อมูลใน database จะเปลี่ยน', 'รันจริง');
+      if (!ok) return;
     }
+    // Spelled out, so a statement that itself starts with ANALYZE is a syntax error and does not run.
+    const prefix = analyze ? 'EXPLAIN (ANALYZE, BUFFERS) ' : 'EXPLAIN (ANALYZE FALSE) ';
+    // An error position counts from the start of what was sent.
+    await execute({ text: prefix + body, from: target.from + head - prefix.length });
+  };
+
+  const format = () => {
+    const view = editor.current!;
+    const { from, to, empty } = view.state.selection.main;
+    const range = empty ? { from: 0, to: view.state.doc.length } : { from, to };
+    const text = view.state.sliceDoc(range.from, range.to);
+    if (!text.trim()) return;
+    try {
+      const insert = formatSql(text);
+      setError(null);
+      if (insert !== text) view.dispatch({ changes: { ...range, insert }, selection: { anchor: range.from + insert.length } });
+      view.focus();
+    } catch (e) {
+      setError(`จัดรูปแบบ SQL นี้ไม่ได้ ข้อความเดิมไม่ถูกแก้\n${messageOf(e)}`);
+    }
+  };
+
+  const execute = async (target: { text: string; from: number }) => {
+    const view = editor.current!;
+    const doc = view.state.doc.toString();
     setRunning(true);
     setError(null);
     setNotice(null);
@@ -107,7 +152,7 @@ export function QueryTab(props: IProps) {
         setError([message, detail, hint, lost].filter(Boolean).join('\n'));
         // The text may have changed while the query ran.
         if (position !== undefined && view.state.doc.toString() === doc) {
-          view.dispatch({ selection: { anchor: Math.min(target.from + position, doc.length) }, scrollIntoView: true });
+          view.dispatch({ selection: { anchor: Math.max(0, Math.min(target.from + position, doc.length)) }, scrollIntoView: true });
         }
       }
     } catch (e) {
@@ -119,30 +164,33 @@ export function QueryTab(props: IProps) {
     }
   };
 
-  const latestRun = useRef(run);
+  const latest = useRef({ run, format, onSql: props.onSql });
   useEffect(() => {
-    latestRun.current = run;
+    latest.current = { run, format, onSql: props.onSql };
   });
 
   useEffect(() => {
     const go = (all: boolean) => () => {
-      void latestRun.current(all);
+      void latest.current.run(all);
       return true;
     };
     const view = new EditorView({
       parent: host.current!,
       state: EditorState.create({
+        doc: props.initialSql,
         extensions: [
           Prec.highest(
             keymap.of([
               { key: 'Mod-Enter', run: go(false) },
               { key: 'Mod-Shift-Enter', run: go(true) },
+              { key: 'Mod-Shift-f', run: () => (latest.current.format(), true) },
             ]),
           ),
           basicSetup,
           autocompletion(),
           languageSlot.of(language(relations)),
           editorTheme,
+          EditorView.updateListener.of((u) => u.docChanged && latest.current.onSql(u.state.doc.toString())),
           EditorView.contentAttributes.of({ 'aria-label': 'SQL editor' }),
         ],
       }),
@@ -196,6 +244,20 @@ export function QueryTab(props: IProps) {
         <button disabled={running} title="Cmd+Shift+Enter" onClick={() => void run(true)}>
           Run all
         </button>
+        <button
+          disabled={running}
+          onClick={() =>
+            void popup([
+              { label: 'ดูแผน (ไม่รันคำสั่ง)', run: () => void explain(false) },
+              { label: 'รันจริงและจับเวลา (ANALYZE)', run: () => void explain(true) },
+            ])
+          }
+        >
+          <IconRoute size={14} /> Explain
+        </button>
+        <button title="Cmd+Shift+F: ทั้งหมดหรือที่เลือก" onClick={format}>
+          <IconAlignLeft size={14} /> Format
+        </button>
         <label className="muted">
           จำกัด{' '}
           <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
@@ -232,12 +294,17 @@ export function QueryTab(props: IProps) {
           ))}
         </div>
       )}
-      {current && current.fields.length > 0 ? (
+      {current?.fields[0]?.name === 'QUERY PLAN' ? (
+        // The indentation is the tree, which grid cells would collapse.
+        <pre className="plan" tabIndex={0} aria-label="Query plan">
+          {current.rows.map(([line]) => line).join('\n')}
+        </pre>
+      ) : current && current.fields.length > 0 ? (
         <DataGrid
           key={`${shown}:${current.fields.map((f) => f.name).join('\0')}`}
           label="ผลลัพธ์"
           source={current}
-          columns={current.fields.map((f) => ({ name: f.name, type: JSON_TYPES[f.oid] }))}
+          columns={current.fields.map((f) => ({ name: f.name, oid: f.oid, type: JSON_TYPES[f.oid] }))}
           rows={current.rows}
         />
       ) : (

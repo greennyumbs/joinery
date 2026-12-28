@@ -1,6 +1,7 @@
 import { IconX } from '@tabler/icons-react';
 import { Component, useEffect, useRef, type ReactNode } from 'react';
 import type { TMenuAction } from '../../shared/types';
+import { api } from './api';
 
 export function Modal(props: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -33,6 +34,14 @@ export function useMenu(active: boolean, handlers: Partial<Record<TMenuAction, (
       if (!document.querySelector('dialog[open]')) latest.current[action]?.();
     });
   }, [active]);
+}
+
+/** null is a separator. */
+export type TMenuItem = { label: string; run: () => void; disabled?: boolean } | null;
+
+export async function popup(items: TMenuItem[]): Promise<void> {
+  const chosen = await api.showMenu(items.map((item) => item && { label: item.label, enabled: !item.disabled }));
+  if (chosen !== null) items[chosen]?.run();
 }
 
 /** A bug in one tab must not take down the others and their pending edits. */

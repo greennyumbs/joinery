@@ -1,15 +1,20 @@
 import { IconCode, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import type { IAppState, IConnection, IGroup, IRelation } from '../../shared/types';
+import { relation as sqlName } from '../../shared/sql';
+import type { IAppState, IConnection, IFilter, IGroup, IRelation, TSavedTab } from '../../shared/types';
 import { api, messageOf } from './api';
 import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
 import { QueryTab } from './QueryTab';
 import { relationKey, Sidebar, type ISession } from './Sidebar';
 import { TableTab } from './TableTab';
 import { useTheme } from './theme';
-import { Modal, TabBoundary, useMenu } from './ui';
+import { Modal, popup, TabBoundary, useMenu } from './ui';
 
-type TTab = { id: string; connectionId: string } & ({ relation: IRelation } | { title: string });
+/**
+ * `filters` are the applied ones, `linked` marks a tab opened through a foreign key,
+ * and `sql` is only what the tab started with.
+ */
+type TTab = { id: string; connectionId: string } & ({ relation: IRelation; filters: IFilter[]; linked: boolean } | { title: string; sql: string });
 type TDialog =
   | { kind: 'connection'; connection: IConnection; isNew: boolean }
   | { kind: 'group'; group: IGroup | null }
@@ -36,17 +41,36 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
   const [unsaved, setUnsaved] = useState<Record<string, number>>({});
   const [dialog, setDialog] = useState<TDialog | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const queryCount = useRef(0);
+  /** Current text of the SQL tabs; a ref, so typing does not render the whole app. */
+  const drafts = useRef<Record<string, string>>({});
+  /** The latest attempt per connection. An older one must not finish after its connection was edited. */
+  const attempts = useRef<Record<string, symbol>>({});
+  /** Tabs shown at least once. Restored ones load only then, not all at the same time. */
+  const seen = useRef(new Set<string>());
 
   const session = current ? sessions[current] : undefined;
   const connection = state.connections.find((c) => c.id === current);
   const myTabs = tabs.filter((t) => t.connectionId === current);
   const activeTab = myTabs.find((t) => t.id === (current && activeTabs[current]));
+  if (activeTab) seen.current.add(activeTab.id);
   const totalUnsaved = Object.values(unsaved).reduce((a, b) => a + b, 0);
 
   useEffect(() => {
     void api.setUnsaved(totalUnsaved);
   }, [totalUnsaved]);
+
+  const saveTabs = (connectionId: string) => {
+    if (sessions[connectionId]?.status !== 'open') return;
+    const saved = tabs
+      .filter((t) => t.connectionId === connectionId)
+      .map((t): TSavedTab => {
+        const active = t.id === activeTabs[connectionId];
+        if ('relation' in t) return { active, schema: t.relation.schema, name: t.relation.name, filters: t.filters, linked: t.linked };
+        return { active, title: t.title, sql: drafts.current[t.id] ?? t.sql };
+      });
+    void api.saveTabs(connectionId, saved).catch((e) => setError(messageOf(e)));
+  };
+  useEffect(() => Object.keys(sessions).forEach(saveTabs), [tabs, activeTabs, sessions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const patchSession = (id: string, patch: Partial<ISession>) =>
     setSessions((s) => (s[id] ? { ...s, [id]: { ...s[id], ...patch } } : s));
@@ -55,18 +79,35 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     setCurrent(id);
     setError(null);
     if (sessions[id]) return;
+    const attempt = (attempts.current[id] = Symbol());
+    const stale = () => attempts.current[id] !== attempt;
     setSessions((s) => ({ ...s, [id]: { status: 'connecting', writable: false, version: '', relations: [] } }));
     try {
       const info = await api.connect(id);
+      if (stale()) return;
       const relations = await api.listRelations(id);
+      const saved = await api.getTabs(id);
+      if (stale()) return;
+      const restored = saved.flatMap((saved): { active: boolean; tab: TTab }[] => {
+        const base = { id: crypto.randomUUID(), connectionId: id };
+        const { active } = saved;
+        if ('sql' in saved) return [{ active, tab: { ...base, title: saved.title, sql: saved.sql } }];
+        const relation = relations.find((r) => relationKey(r) === relationKey(saved));
+        return relation ? [{ active, tab: { ...base, relation, filters: saved.filters, linked: saved.linked } }] : [];
+      });
+      setTabs((all) => [...all.filter((t) => t.connectionId !== id), ...restored.map((r) => r.tab)]);
+      const front = restored.find((r) => r.active) ?? restored[0];
+      if (front) activate(front.tab);
       patchSession(id, { ...info, relations, status: 'open' });
     } catch (e) {
+      if (stale()) return;
       setSessions(({ [id]: _failed, ...rest }) => rest);
       setError(messageOf(e));
     }
   };
 
   const forget = (id: string) => {
+    delete attempts.current[id];
     setSessions(({ [id]: _closed, ...rest }) => rest);
     const gone = tabs.filter((t) => t.connectionId === id).map((t) => t.id);
     setTabs((all) => all.filter((t) => t.connectionId !== id));
@@ -99,14 +140,24 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     activate(tab);
   };
   const openRelation = (relation: IRelation) => {
-    const existing = myTabs.find((t) => 'relation' in t && relationKey(t.relation) === relationKey(relation));
+    // A tab that followed a foreign key shows only some rows, so it does not count.
+    const existing = myTabs.find((t) => 'relation' in t && !(t.linked && t.filters.length) && relationKey(t.relation) === relationKey(relation));
     if (existing) activate(existing);
-    else addTab({ id: crypto.randomUUID(), connectionId: current!, relation });
+    else addTab({ id: crypto.randomUUID(), connectionId: current!, relation, filters: [], linked: false });
   };
-  const newQuery = () => {
+  const newQuery = (sql = '') => {
     if (session?.status !== 'open') return;
-    addTab({ id: crypto.randomUUID(), connectionId: current!, title: `Query ${++queryCount.current}` });
+    let n = 1;
+    while (myTabs.some((t) => 'title' in t && t.title === `Query ${n}`)) n++;
+    addTab({ id: crypto.randomUUID(), connectionId: current!, title: `Query ${n}`, sql });
   };
+  const relationMenu = (r: IRelation) =>
+    void popup([
+      { label: 'เปิด', run: () => openRelation(r) },
+      { label: 'SELECT ใน SQL tab', run: () => newQuery(`SELECT * FROM ${sqlName(r.schema, r.name)} LIMIT 100;`) },
+      null,
+      { label: 'Copy ชื่อ', run: () => void api.copyText(r.name) },
+    ]);
   const closeTab = async (tab: TTab) => {
     if (!(await confirmDiscard([tab.id]))) return;
     const at = myTabs.indexOf(tab);
@@ -129,7 +180,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
 
   useMenu(true, {
     'new-connection': addConnection,
-    'new-query': newQuery,
+    'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
     'close-tab': () => activeTab && void closeTab(activeTab),
     refresh: () => void refreshRelations(),
@@ -167,7 +218,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             <button onClick={() => setDialog({ kind: 'open' })}>
               <IconSearch size={14} /> Cmd+P
             </button>
-            <button className="primary" onClick={newQuery}>
+            <button className="primary" onClick={() => newQuery()}>
               <IconCode size={14} /> SQL
             </button>
           </>
@@ -188,6 +239,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
         onAdd={addConnection}
         onEditGroup={(group) => setDialog({ kind: 'group', group })}
         onOpenRelation={openRelation}
+        onRelationMenu={relationMenu}
       />
       <main>
         {myTabs.length > 0 && (
@@ -197,6 +249,9 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
                 <button aria-current={t.id === activeTab?.id} onClick={() => activate(t)}>
                   {'relation' in t ? <IconTable size={13} /> : <IconCode size={13} />}
                   {'relation' in t ? t.relation.name : t.title}
+                  {'relation' in t && t.filters.length > 0 && (
+                    <span className="muted">{t.filters.map((f) => f.value || f.op).join(', ').slice(0, 24)}</span>
+                  )}
                   {unsaved[t.id] > 0 && <i className="unsaved" aria-label="ยังไม่ commit" />}
                 </button>
                 <button className="icon" aria-label="ปิด tab" onClick={() => void closeTab(t)}>
@@ -211,15 +266,29 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             {error}
           </pre>
         )}
-        {tabs.map((t) => {
+        {tabs.filter((t) => seen.current.has(t.id)).map((t) => {
           const onUnsaved = (n: number) => setUnsaved((u) => ({ ...u, [t.id]: n }));
           const shared = { onUnsaved, connectionId: t.connectionId, active: t.id === activeTab?.id, writable: sessions[t.connectionId]?.writable ?? false };
           const body = 'relation' in t ? (
-            <TableTab {...shared} relation={t.relation} />
+            <TableTab
+              {...shared}
+              relation={t.relation}
+              initialFilters={t.filters}
+              onFilters={(filters) => setTabs((all) => all.map((x) => (x.id === t.id ? { ...x, filters } : x)))}
+              opener={(schema, name) => {
+                const target = sessions[t.connectionId]?.relations.find((r) => relationKey(r) === relationKey({ schema, name }));
+                return target && ((filters) => addTab({ id: crypto.randomUUID(), connectionId: t.connectionId, relation: target, filters, linked: true }));
+              }}
+            />
           ) : (
             <QueryTab
               {...shared}
               tabId={t.id}
+              initialSql={t.sql}
+              onSql={(sql) => {
+                drafts.current[t.id] = sql;
+                saveTabs(t.connectionId);
+              }}
               relations={sessions[t.connectionId]?.relations ?? []}
               savedQueries={state.savedQueries}
               onSaveQuery={(q) => void api.saveQuery(q).then(setState)}

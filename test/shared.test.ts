@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { needsReconnect } from '../src/shared/connection';
-import { exporter } from '../src/shared/export';
+import { exporter, toTsv } from '../src/shared/export';
+import { formatSql } from '../src/shared/format';
 import { formatJson } from '../src/shared/json';
 import { literal, previewWrites, selectPage, splitSql, statementAt } from '../src/shared/sql';
 import { parsePgUrl } from '../src/shared/url';
@@ -163,4 +164,25 @@ test('needsReconnect only when the target changes', () => {
   expect(needsReconnect(c, { ...c, name: 'x', color: '#2', groupId: 'g' }, {})).toBe(false);
   expect(needsReconnect(c, { ...c, env: 'production' }, {})).toBe(true);
   expect(needsReconnect(c, c, { password: 'p' })).toBe(true);
+});
+
+test('formatSql only moves white space, and refuses what it cannot read', () => {
+  const sql = `select a::int[],j->>'k  k',$$ a  b $$ from t -- note\nwhere v<=>'[1]'<1 and x=-1`;
+  const out = formatSql(sql);
+  expect(out).toContain(`j ->> 'k  k'`);
+  expect(out).toContain('$$ a  b $$');
+  expect(out).toMatch(/-- note\nwhere/);
+  expect(out.replace(/\s/g, '')).toBe(sql.replace(/\s/g, ''));
+  expect(() => formatSql("select 'open")).toThrow();
+});
+
+test('JSON stays valid for values that were typed but not committed', () => {
+  const fields = [{ name: 'ok', oid: 16 }, { name: 'n', oid: 23 }];
+  const w = exporter(fields, 'json');
+  const text = w.head + w.chunk([['true', ''], ['maybe', '007'], ['f', '-5']]) + w.tail;
+  expect(JSON.parse(text)).toEqual([{ ok: true, n: '' }, { ok: 'maybe', n: '007' }, { ok: false, n: -5 }]);
+});
+
+test('toTsv quotes only what would break the cells apart', () => {
+  expect(toTsv([['a', null, ''], ['x\ty', 'l1\nl2', 'q"']])).toBe('a\t\t\n"x\ty"\t"l1\nl2"\t"q"""');
 });

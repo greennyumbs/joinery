@@ -73,6 +73,12 @@ export interface IAppState {
   savedQueries: ISavedQuery[];
 }
 
+/** An open tab, kept so it comes back the next time its connection opens. */
+export type TSavedTab = { active: boolean } & (
+  | { schema: string; name: string; filters: IFilter[]; linked: boolean }
+  | { title: string; sql: string }
+);
+
 export type TRelKind = 'table' | 'view' | 'matview' | 'foreign';
 
 export interface IRelation {
@@ -94,11 +100,20 @@ export interface IColumn {
   readOnly: boolean;
 }
 
+export interface IForeignKey {
+  columns: string[];
+  schema: string;
+  table: string;
+  /** The referenced columns, in the order of `columns`. */
+  targets: string[];
+}
+
 export interface IStructure {
   columns: IColumn[];
   primaryKey: string[];
   indexes: { name: string; definition: string }[];
   constraints: { name: string; definition: string }[];
+  foreignKeys: IForeignKey[];
 }
 
 /** Every value is Postgres' own text output, so nothing is rounded. */
@@ -132,6 +147,8 @@ export interface ITableQuery {
 
 export interface IPage {
   columns: string[];
+  /** Type of each column. */
+  oids: number[];
   rows: TRow[];
   hasMore: boolean;
   ms: number;
@@ -188,6 +205,9 @@ export interface ISessionInfo {
 
 export type TExportFormat = 'csv' | 'json';
 
+/** null draws a separator. */
+export type TMenuEntry = { label: string; enabled: boolean } | null;
+
 export interface IApi {
   getState(): Promise<IAppState>;
   saveConnection(connection: IConnection, secrets: ISecrets): Promise<IAppState>;
@@ -205,6 +225,8 @@ export interface IApi {
   saveQuery(query: ISavedQuery): Promise<IAppState>;
   deleteQuery(id: string): Promise<IAppState>;
   getHistory(connectionId: string): Promise<IHistoryItem[]>;
+  getTabs(connectionId: string): Promise<TSavedTab[]>;
+  saveTabs(connectionId: string, tabs: TSavedTab[]): Promise<void>;
 
   testConnection(connection: IConnection, secrets: ISecrets): Promise<string>;
   connect(id: string): Promise<ISessionInfo>;
@@ -226,6 +248,9 @@ export interface IApi {
   exportRows(name: string, fields: IField[], rows: TRow[], format: TExportFormat): Promise<string | null>;
 
   pickFile(): Promise<string | null>;
+  /** A native menu at the pointer. Resolves to the index of the chosen entry. */
+  showMenu(entries: TMenuEntry[]): Promise<number | null>;
+  copyText(text: string): Promise<void>;
   confirm(message: string, detail: string, action: string): Promise<boolean>;
   /** Lets the window warn before it closes. */
   setUnsaved(count: number): Promise<void>;

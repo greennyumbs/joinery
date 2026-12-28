@@ -1,8 +1,8 @@
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, type MenuItemConstructorOptions } from 'electron';
 import { needsReconnect } from '../shared/connection';
 import { exporter } from '../shared/export';
-import type { IApi, TExportFormat, TMenuAction } from '../shared/types';
+import type { IApi, TExportFormat, TMenuAction, TMenuEntry } from '../shared/types';
 import { Database, toError, writeFileSafely } from './db';
 import { Store } from './store';
 
@@ -31,6 +31,17 @@ async function askSavePath(name: string, format: TExportFormat): Promise<string 
   return filePath || null;
 }
 
+function showMenu(entries: TMenuEntry[]): Promise<number | null> {
+  return new Promise((resolve) => {
+    const template = entries.map((entry, i): MenuItemConstructorOptions =>
+      // A single & would be read as a mnemonic.
+      entry ? { label: entry.label.replaceAll('&', '&&'), enabled: entry.enabled, click: () => resolve(i) } : { type: 'separator' },
+    );
+    // Closing may be reported before the click that caused it.
+    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => setTimeout(resolve, 200, null) });
+  });
+}
+
 function createApi(store: Store, db: Database): IApi {
   return {
     getState: async () => store.state(),
@@ -56,6 +67,8 @@ function createApi(store: Store, db: Database): IApi {
     saveQuery: async (query) => store.saveQuery(query),
     deleteQuery: async (id) => store.deleteQuery(id),
     getHistory: async (id) => store.history(id),
+    getTabs: async (id) => store.tabs(id),
+    saveTabs: async (id, tabs) => store.saveTabs(id, tabs),
 
     testConnection: (connection, secrets) => db.test(connection, store.secrets(connection.id, secrets)),
     connect: (id) => db.connect(id),
@@ -113,6 +126,8 @@ function createApi(store: Store, db: Database): IApi {
       const options = { properties: ['openFile' as const, 'showHiddenFiles' as const], defaultPath: join(app.getPath('home'), '.ssh') };
       return (await dialog.showOpenDialog(win!, options)).filePaths[0] ?? null;
     },
+    showMenu,
+    copyText: async (text) => clipboard.writeText(text),
     confirm,
     setUnsaved: async (count) => {
       unsaved = count;
@@ -239,6 +254,7 @@ void app.whenReady().then(() => {
       return { error: toError(e) };
     }
   });
+  app.on('will-quit', store.flush);
   buildMenu();
   createWindow();
   app.on('activate', () => {

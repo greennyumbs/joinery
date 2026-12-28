@@ -8,7 +8,7 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { previewWrites } from '../../shared/sql';
+import { insertRow, literal, previewWrites } from '../../shared/sql';
 import {
   FILTER_OPS,
   type IChangeSet,
@@ -25,8 +25,8 @@ import {
   type TValues,
 } from '../../shared/types';
 import { api, messageOf } from './api';
-import { DataGrid } from './DataGrid';
-import { Modal, useMenu } from './ui';
+import { DataGrid, type ILink } from './DataGrid';
+import { Modal, useMenu, type TMenuItem } from './ui';
 
 const PAGE = 300;
 
@@ -40,18 +40,22 @@ const NO_EDITS: IEdits = { updates: {}, deletes: [], inserts: [] };
 interface IProps {
   connectionId: string;
   relation: IRelation;
+  initialFilters: IFilter[];
   active: boolean;
   writable: boolean;
   onUnsaved: (count: number) => void;
+  onFilters: (filters: IFilter[]) => void;
+  /** Undefined when that table is not in the sidebar. */
+  opener: (schema: string, table: string) => ((filters: IFilter[]) => void) | undefined;
 }
 
-export function TableTab({ connectionId, relation, active, writable, onUnsaved }: IProps) {
+export function TableTab({ connectionId, relation, initialFilters, active, writable, onUnsaved, onFilters, opener }: IProps) {
   const { schema, name: table, kind } = relation;
   const [structure, setStructure] = useState<IStructure | null>(null);
   const [page, setPage] = useState<IPage | null>(null);
   const [view, setView] = useState<'data' | 'structure'>('data');
-  const [filters, setFilters] = useState<IFilter[]>([]);
-  const [applied, setApplied] = useState<IFilter[]>([]);
+  const [filters, setFilters] = useState(initialFilters);
+  const [applied, setApplied] = useState(initialFilters);
   const [sort, setSort] = useState<ISort | null>(null);
   const [offset, setOffset] = useState(0);
   const [count, setCount] = useState<string | null>(null);
@@ -105,7 +109,10 @@ export function TableTab({ connectionId, relation, active, writable, onUnsaved }
       setSort(next.sort);
       setApplied(next.filters);
       setOffset(next.offset);
-      if (over.filters) setCount(null);
+      if (over.filters) {
+        setCount(null);
+        onFilters(over.filters);
+      }
       return true;
     } catch (e) {
       if (id === request.current) setError(messageOf(e));
@@ -132,9 +139,9 @@ export function TableTab({ connectionId, relation, active, writable, onUnsaved }
 
   const columns = useMemo(
     () =>
-      (page?.columns ?? []).map((name) => {
-        const meta = structure?.columns.find((c) => c.name === name);
-        return { name, type: meta?.type, readOnly: meta?.readOnly, isKey: structure?.primaryKey.includes(name) };
+      (page?.columns ?? []).map((name, c) => {
+        const meta = structure?.columns.find((x) => x.name === name);
+        return { name, oid: page!.oids[c], type: meta?.type, readOnly: meta?.readOnly, isKey: structure?.primaryKey.includes(name) };
       }),
     [page, structure],
   );
@@ -166,12 +173,56 @@ export function TableTab({ connectionId, relation, active, writable, onUnsaved }
     });
   };
 
-  const toggleDelete = (r: number) =>
+  /** Marks the rows, or unmarks them when every one is marked already. New rows just go away. */
+  const toggleDelete = (targets: number[]) =>
     setEdits((prev) => {
-      if (r >= loaded) return { ...prev, inserts: prev.inserts.filter((_, i) => i !== r - loaded) };
-      const deletes = prev.deletes.includes(r) ? prev.deletes.filter((x) => x !== r) : [...prev.deletes, r];
-      return { ...prev, deletes };
+      const old = targets.filter((r) => r < loaded);
+      const marked = old.every((r) => prev.deletes.includes(r));
+      return {
+        ...prev,
+        inserts: prev.inserts.filter((_, i) => !targets.includes(i + loaded)),
+        deletes: marked ? prev.deletes.filter((r) => !old.includes(r)) : [...new Set([...prev.deletes, ...old])],
+      };
     });
+
+  /** A new row's untouched column holds no value yet. */
+  const isDefault = (r: number, c: number) => r >= loaded && !Object.hasOwn(edits.inserts[r - loaded] ?? {}, page!.columns[c]);
+
+  const links = (r: number, c: number): ILink[] =>
+    (structure?.foreignKeys ?? [])
+      .filter((key) => key.columns.includes(page!.columns[c]))
+      .flatMap((key) => {
+        const open = opener(key.schema, key.table);
+        const values = key.columns.map((name) => rows[r][page!.columns.indexOf(name)]);
+        // A key with a NULL part refers to nothing.
+        if (!open || values.some((v) => v == null)) return [];
+        const target = key.targets.map((column, i) => ({ column, op: '=' as const, value: values[i]! }));
+        return [{ label: `เปิด row ใน ${key.table}`, open: () => open(target) }];
+      });
+
+  const addFilter = (filter: IFilter) => {
+    const next = [...applied, filter];
+    void load({ filters: next, offset: 0 }).then((ok) => ok && setFilters(next));
+  };
+  const cellMenu = (r: number, c: number): TMenuItem[] => {
+    const [column, value] = [page!.columns[c], rows[r][c]];
+    return [
+      {
+        label: 'Filter ด้วยค่านี้',
+        disabled: isDefault(r, c),
+        run: () => addFilter(value === null ? { column, op: 'is null', value: '' } : { column, op: '=', value }),
+      },
+    ];
+  };
+
+  const toInsert = (targets: number[]) =>
+    targets
+      .map((r) => {
+        // Postgres refuses a value for generated columns.
+        const cells = columns.flatMap((col, c) => (col.readOnly || isDefault(r, c) ? [] : [[col.name, rows[r][c]]]));
+        return `${insertRow(schema, table, Object.fromEntries(cells), literal)};`;
+      })
+      .join('\n');
 
   const changes = (): IChangeSet => {
     const pick = (r: number, names: string[]): TValues =>
@@ -304,11 +355,12 @@ export function TableTab({ connectionId, relation, active, writable, onUnsaved }
             onSort={(column) => void load({ sort: nextSort(column), offset: 0 })}
             onEdit={editable ? edit : undefined}
             onToggleDelete={editable ? toggleDelete : undefined}
+            links={links}
+            cellMenu={cellMenu}
+            toInsert={toInsert}
             rowClass={(r) => (r >= loaded ? 'new' : edits.deletes.includes(r) ? 'deleted' : '')}
             isEdited={(r, c) => r < loaded && Object.hasOwn(edits.updates[r] ?? {}, page.columns[c])}
-            placeholder={(r, c) => 
-              r >= loaded && !Object.hasOwn(edits.inserts[r - loaded] ?? {}, page.columns[c]) ? 'DEFAULT' : undefined
-            }
+            placeholder={(r, c) => (isDefault(r, c) ? 'DEFAULT' : undefined)}
           />
         )
       ) : (

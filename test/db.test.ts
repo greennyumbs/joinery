@@ -90,6 +90,20 @@ test('reads relations and structure', async () => {
   expect((await db.structure('dev', 'app', 'v')).primaryKey).toEqual([]);
 });
 
+test('reads foreign keys, with composite ones in order and partitions left out', async () => {
+  await ok(`create table app.pair (a int, b text, primary key (a, b));
+    create table app.parts (id int primary key) partition by range (id);
+    create table app.parts1 partition of app.parts for values from (0) to (9);
+    create table app.child (y text, x int, u bigint references app.users, p int references app.parts,
+      constraint z_pair foreign key (x, y) references app.pair (a, b));`);
+  const { foreignKeys } = await db.structure('dev', 'app', 'child');
+  expect(foreignKeys).toEqual([
+    { columns: ['p'], schema: 'app', table: 'parts', targets: ['id'] },
+    { columns: ['u'], schema: 'app', table: 'users', targets: ['id'] },
+    { columns: ['x', 'y'], schema: 'app', table: 'pair', targets: ['a', 'b'] },
+  ]);
+});
+
 test('commits updates, deletes and inserts of every type together', async () => {
   const { columns, rows } = await db.fetchPage('dev', q('users'));
   const original = (i: number) => Object.fromEntries(columns.map((c, j) => [c, rows[i][j]]));

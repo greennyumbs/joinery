@@ -39,6 +39,22 @@ const button = (name: string | RegExp, exact = true) => page.getByRole('button',
 const cell = (text: string) => page.getByRole('gridcell', { name: text, exact: true }).locator('visible=true');
 const one = async (sql: string) => (await db.query({ text: sql, rowMode: 'array' })).rows[0]?.[0];
 
+const relation = (name: string) => page.locator('.relations').getByRole('button', { name, exact: true });
+/** Picks an entry whenever a native menu opens, and records every entry offered. */
+const choose = (label: string) =>
+  app.evaluate(({ Menu, clipboard }, l) => {
+    const seen = globalThis as unknown as { offered: string[]; copied: string };
+    // The developer's own clipboard stays untouched.
+    clipboard.writeText = (text: string) => void (seen.copied = text);
+    Menu.prototype.popup = function (options) {
+      seen.offered = this.items.filter((i) => i.enabled).map((i) => i.label);
+      options?.callback?.();
+      this.items.find((i) => i.label === l)?.click();
+    };
+  }, label);
+const copied = () => app.evaluate(() => (globalThis as unknown as { copied: string }).copied);
+const offered = () => app.evaluate(() => (globalThis as unknown as { offered: string[] }).offered);
+
 const addConnection = async (name: string, group: string, env: string) => {
   await menu('new-connection');
   await page.getByLabel('Connection URL').fill(URL);
@@ -71,6 +87,9 @@ beforeAll(async () => {
     insert into shop.odd select g * 10, 'n' || g, 'c' from generate_series(1, 9) g;
     update shop.odd set note = E'line1\\nline2' where id = 90;
     create table shop.no_pk (a int); insert into shop.no_pk values (1);
+    create table shop.notes (id int primary key, user_id bigint references shop.users, body text,
+      size int generated always as (length(body)) stored);
+    insert into shop.notes (id, user_id, body) values (1, 5, 'first'), (2, 6, 'it''s'), (3, null, 'third'), (4, 5, 'fourth');
     create view shop.rich as select * from shop.users where balance > 1000; analyze;`);
   await launch();
 });
@@ -340,6 +359,117 @@ test('production refuses writes until unlocked', async () => {
   await button('Read-only').waitFor();
 });
 
+test('picks several rows to copy or delete', async () => {
+  await button('dev').click();
+  await relation('notes').click();
+  const gutter = (n: number) => page.locator('.tr:visible .gutter').nth(n - 1);
+  await gutter(1).click();
+  await gutter(3).click({ modifiers: ['Shift'] });
+  expect(await page.locator('.tr.picked:visible').count()).toBe(3);
+  await gutter(2).click({ modifiers: ['Meta'] });
+  const tsv = await page.locator('.grid:visible').evaluate((el) => {
+    const clipboardData = new DataTransfer();
+    el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+    return clipboardData.getData('text/plain');
+  });
+  expect(tsv).toBe('1\t5\tfirst\t5\n3\t\tthird\t5');
+  await choose('Copy 2 row เป็น JSON');
+  await cell('third').click({ button: 'right' });
+  await expect.poll(copied).toContain('"body": "third"');
+  expect(JSON.parse(await copied())[0]).toEqual({ id: 1, user_id: '5', body: 'first', size: 5 });
+  // Outside the picked rows a right click means that row, and generated columns cannot be inserted.
+  await choose('Copy 1 row เป็น INSERT');
+  await cell("it's").click({ button: 'right' });
+  await expect.poll(copied).toBe(`INSERT INTO "shop"."notes" ("id", "user_id", "body") VALUES ('2', '6', 'it''s');`);
+  await page.keyboard.press('Meta+a');
+  expect(await page.locator('.tr.picked:visible').count()).toBe(4);
+  // After a reload Shift extends from the top, not from a row clicked before it.
+  await gutter(4).click();
+  await menu('refresh');
+  await page.waitForFunction(() => !document.querySelector('section:not([hidden]) .tr.picked'));
+  await page.locator('.grid:visible').focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  expect(await page.locator('.tr.picked:visible').count()).toBe(2);
+  await page.keyboard.press('Meta+a');
+  await shot('picked');
+  await page.keyboard.press('Escape');
+  await cell('third').click();
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Delete');
+  expect(await page.locator('.tr.deleted:visible').count()).toBe(2);
+  await button('Preview SQL').click();
+  expect((await page.locator('.sql-preview').textContent())!.split('\n')).toHaveLength(2);
+  await page.keyboard.press('Escape');
+  await button('Discard').click();
+  expect(await page.locator('.tr.deleted:visible').count()).toBe(0);
+});
+
+test('follows a foreign key and filters by a value', async () => {
+  await choose('');
+  await cell('third').click({ button: 'right' });
+  await expect.poll(offered).toContain('Filter ด้วยค่านี้');
+  await page.locator('.tr:visible').nth(2).locator('[role=gridcell]').nth(1).click({ button: 'right' });
+  // NULL refers to nothing.
+  await expect.poll(async () => (await offered()).some((l) => l.startsWith('เปิด row'))).toBe(false);
+  await page.locator('.tr:visible').nth(1).locator('.follow').click();
+  await cell('demo_6').waitFor();
+  expect(await page.locator('.tr:visible').count()).toBe(1);
+  expect(await page.getByLabel('Value', { exact: true }).locator('visible=true').inputValue()).toBe('6');
+  await shot('followed');
+  // The sidebar still opens the whole table.
+  await relation('users').click();
+  await cell('demo_8').waitFor();
+  await relation('notes').click();
+  await choose('Filter ด้วยค่านี้');
+  await cell('fourth').click({ button: 'right' });
+  await page.waitForFunction(() => document.querySelectorAll('section:not([hidden]) .tr').length === 1);
+  await button('ลบ filter').click();
+  await cell('first').waitFor();
+});
+
+test('formats and explains SQL', async () => {
+  await choose('SELECT ใน SQL tab');
+  await relation('notes').click({ button: 'right' });
+  const editor = page.locator('.cm-content:visible');
+  await page.waitForFunction(() => [...document.querySelectorAll('.cm-content')].some((e) => e.textContent!.includes('"shop"."notes"')));
+  await editor.click();
+  await page.keyboard.press('Meta+a');
+  await page.keyboard.insertText("select id,body from shop.notes where id>1");
+  await button('Format').click();
+  expect(await editor.locator('.cm-line').allTextContents()).toEqual(['select', '  id,', '  body', 'from', '  shop.notes', 'where', '  id > 1']);
+  await choose('ดูแผน (ไม่รันคำสั่ง)');
+  await button('Explain').click();
+  await page.getByLabel('Query plan').waitFor();
+  expect(await page.getByLabel('Query plan').textContent()).toMatch(/Seq Scan on notes.*\n {2}Filter/);
+  await choose('รันจริงและจับเวลา (ANALYZE)');
+  await answer(0);
+  await button('Explain').click();
+  await page.getByLabel('Query plan').getByText('Execution Time').waitFor();
+  await shot('explain');
+  // A write asks before ANALYZE runs it.
+  await editor.click();
+  await page.keyboard.press('Meta+a');
+  await page.keyboard.insertText('delete from shop.notes');
+  await answer(1);
+  await button('Explain').click();
+  await page.waitForTimeout(400);
+  expect(await one('select count(*) from shop.notes')).toBe('4');
+  await editor.click();
+  await page.keyboard.press('Meta+a');
+  // Nor does the plain plan run a statement whose selected part starts with ANALYZE.
+  await answer(0);
+  await choose('ดูแผน (ไม่รันคำสั่ง)');
+  await page.keyboard.insertText('analyze delete from shop.notes');
+  await button('Explain').click();
+  await page.getByText('syntax error at or near "analyze"').locator('visible=true').waitFor();
+  expect(await one('select count(*) from shop.notes')).toBe('4');
+  await editor.click();
+  await page.keyboard.press('Meta+a');
+  await page.keyboard.insertText('select nope -- draft kept');
+  await button('Explain').click();
+  await page.getByText('column "nope" does not exist').locator('visible=true').waitFor();
+});
+
 test('themes apply, custom ones are saved, and everything survives a restart', async () => {
   await button('Theme').click();
   await button('ดำ/แดง').click();
@@ -367,7 +497,11 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   expect(readFileSync(join(data, 'state.json'), 'utf8')).not.toContain('"test"');
   await launch();
   await button('dev').click();
-  await button('users').click();
+  // Tabs come back, with the text that was never saved.
+  await page.locator('.cm-content:visible').getByText('draft kept').waitFor();
+  const titles = await page.locator('.tab > button:first-child').allTextContents();
+  expect(titles).toEqual(expect.arrayContaining(['odd', 'no_pk', 'rich', 'notes', 'users', 'users6']));
+  await relation('users').click();
   expect(await page.evaluate(() => document.documentElement.dataset.mode)).toBe('dark');
   expect(await page.evaluate(() => document.documentElement.dataset.ui)).toBe('classic');
   await button('Theme').click();

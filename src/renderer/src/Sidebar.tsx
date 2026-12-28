@@ -33,6 +33,7 @@ interface IProps {
   onAdd: () => void;
   onEditGroup: (group: IGroup | null) => void;
   onOpenRelation: (relation: IRelation) => void;
+  onRelationMenu: (relation: IRelation) => void;
 }
 
 const DRAG = 'application/x-connection';
@@ -147,7 +148,11 @@ export function Sidebar(props: IProps) {
                 </div>
                 {open &&
                   items.map((r) => (
-                    <div key={r.name} className={`row nested ${props.openRelation === relationKey(r) ? 'selected' : ''}`}>
+                    <div
+                      key={r.name}
+                      onContextMenu={() => props.onRelationMenu(r)}
+                      className={`row nested ${props.openRelation === relationKey(r) ? 'selected' : ''}`}
+                    >
                       <button className="main" title={r.name} onClick={() => props.onOpenRelation(r)}>
                         {r.kind === 'table' ? <IconTable size={14} className="muted" /> : <IconEye size={14} className="muted" />}
                         <span>{r.name}</span>

@@ -163,6 +163,8 @@
   & .td { border-width: 0 0 1px; border-color: var(--line); }
   & .tr:where(:hover) .td { background: color-mix(in srgb, var(--tx) 4%, transparent); }
   & .tr.current .td { background: color-mix(in srgb, var(--tx) 10%, transparent); }
+  & .tr.picked .td { background: color-mix(in srgb, var(--tx) 17%, transparent); }
+  & .follow { background: var(--picked); box-shadow: none; }
   & .td.active { border-radius: 6px; outline-color: color-mix(in srgb, var(--tx) 80%, transparent); }
   & input.cell-input { padding: 0 8px; border: 0; border-radius: 6px; box-shadow: none; outline-color: var(--tx); }
   & .inspector { width: 272px; padding: 12px; }

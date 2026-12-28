@@ -69,3 +69,31 @@ test('the old name of the default UI still loads, and Classic is kept', () => {
   expect(load('lacquer')).toBe('glass');
   expect(load('classic')).toBe('classic');
 });
+
+test('tabs come back per connection, and SQL with a password is encrypted', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pgc-'));
+  const store = new Store(dir, crypt);
+  store.saveConnection(conn('a'), {});
+  const tabs = [
+    { active: false, schema: 's', name: 't', filters: [{ column: 'id', op: '=' as const, value: '1' }], linked: true },
+    { active: true, title: 'Query 1', sql: "alter role x password 'hunter2'" },
+  ];
+  store.saveTabs('a', tabs);
+  store.saveTabs('gone', tabs);
+  store.flush();
+  const text = readFileSync(join(dir, 'state.json'), 'utf8');
+  expect(text).not.toContain('hunter2');
+  expect(text).not.toContain('gone');
+  const again = new Store(dir, crypt);
+  expect(again.tabs('a')).toEqual(tabs);
+  again.deleteConnection('a');
+  expect(again.tabs('a')).toEqual([]);
+  const locked = { ...crypt, decrypt: () => { throw new Error('no'); } };
+  again.saveConnection(conn('a'), {});
+  again.saveTabs('a', [{ active: true, schema: 's', name: 't', filters: [{ column: 'password_hash', op: '=', value: 'abc123' }], linked: false }]);
+  again.flush();
+  expect(readFileSync(join(dir, 'state.json'), 'utf8')).not.toContain('abc123');
+  // Unreadable tabs are set aside, since the next save replaces them.
+  expect(new Store(dir, locked).tabs('a')).toMatchObject([{ title: 'Query' }]);
+  expect(readFileSync(join(dir, 'state.json.locked-tabs'), 'utf8')).toBe(readFileSync(join(dir, 'state.json'), 'utf8'));
+});

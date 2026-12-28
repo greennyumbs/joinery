@@ -28,7 +28,9 @@ Needs PostgreSQL 12 or later.
 - Edits need a primary key. A commit is one transaction, and fails if a row changed since it was loaded.
 - `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
 - Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
+- Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.
+- "Explain" plans a statement without running it. Its ANALYZE entry runs the statement, and asks first unless the connection is read-only.
 - `build/icon.png` is the app icon, a 1024×1024 export of `build/icon.svg`.
 - The app was called PG Client up to 0.3.1; its data folder and Keychain entry keep that name.
-- Data lives in `~/Library/Application Support/PG Client/state.json`. Passwords in it are encrypted with a Keychain key. SQL containing the word "password" is left out of history.
+- Data lives in `~/Library/Application Support/PG Client/state.json`. Passwords in it are encrypted with a Keychain key. SQL containing the word "password" is left out of history, and encrypted when it is kept as an unsaved draft.
 - The build is ad-hoc signed. macOS may ask for Keychain access again after you install a new build.

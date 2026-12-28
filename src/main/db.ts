@@ -267,6 +267,18 @@ export class Database {
         `SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
          WHERE conrelid = $1::text::regclass ORDER BY contype, 1`,
       );
+      const foreignKeys = await ask(
+        // A key to a partitioned table also has a row per partition; those have a parent on the same table.
+        `SELECT n.nspname, t.relname, (
+           SELECT json_agg(json_build_array(a.attname, b.attname) ORDER BY k.ord)
+           FROM unnest(c.conkey, c.confkey) WITH ORDINALITY k(own, other, ord)
+           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.own
+           JOIN pg_attribute b ON b.attrelid = c.confrelid AND b.attnum = k.other)
+         FROM pg_constraint c JOIN pg_class t ON t.oid = c.confrelid JOIN pg_namespace n ON n.oid = t.relnamespace
+         WHERE c.conrelid = $1::text::regclass AND c.contype = 'f'
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint p WHERE p.oid = c.conparentid AND p.conrelid = c.conrelid)
+         ORDER BY c.conname`,
+      );
       const named = (rows: (string | null)[][]) => rows.map(([name, definition]) => ({ name: name!, definition: definition! }));
       return {
         columns: columns.map(
@@ -282,6 +294,10 @@ export class Database {
         primaryKey: primaryKey.map(([name]) => name!),
         indexes: named(indexes),
         constraints: named(constraints),
+        foreignKeys: foreignKeys.map(([target, name, pairs]) => {
+          const columns: [string, string][] = JSON.parse(pairs!);
+          return { columns: columns.map(([own]) => own), schema: target!, table: name!, targets: columns.map(([, other]) => other) };
+        }),
       };
     });
   }
@@ -292,6 +308,7 @@ export class Database {
       const { fields, rows } = await client.query<TRow>({ rowMode: 'array', ...selectPage(query) });
       return {
         columns: fields.map((f) => f.name),
+        oids: fields.map((f) => f.dataTypeID),
         rows: rows.slice(0, query.limit),
         hasMore: rows.length > query.limit,
         ms: Math.round(performance.now() - started),

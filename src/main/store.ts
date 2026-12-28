@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TUiStyle } from '../shared/types';
+import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TSavedTab, TUiStyle } from '../shared/types';
 
 const MAX_HISTORY = 1000;
 
@@ -11,6 +11,8 @@ interface IFile extends IAppState {
   secrets: Record<string, ISecrets>;
   /** SSH `host:port` to SHA256 fingerprint, trusted on first use. */
   sshHosts: Record<string, string>;
+  /** By connection id. A `sealed` tab is encrypted whole. */
+  tabs: Record<string, (TSavedTab | { sealed: string })[]>;
 }
 
 export interface ICrypt {
@@ -32,7 +34,9 @@ export class Store {
     history: [],
     secrets: {},
     sshHosts: {},
+    tabs: {},
   };
+  private pending: NodeJS.Timeout | undefined;
 
   constructor(
     dir: string,
@@ -107,7 +111,9 @@ export class Store {
 
   deleteConnection(id: string): IAppState {
     const { [id]: _removed, ...secrets } = this.data.secrets;
+    const { [id]: _closed, ...tabs } = this.data.tabs;
     return this.save({
+      tabs,
       connections: this.data.connections.filter((c) => c.id !== id),
       history: this.data.history.filter((h) => h.connectionId !== id),
       secrets,
@@ -152,6 +158,42 @@ export class Store {
     if (/password/i.test(item.sql)) return;
     this.save({ history: [item, ...this.data.history].slice(0, MAX_HISTORY) });
   }
+
+  tabs(connectionId: string): TSavedTab[] {
+    return (this.data.tabs[connectionId] ?? []).map((tab) => {
+      if (!('sealed' in tab)) return tab;
+      try {
+        return JSON.parse(this.crypt.decrypt(tab.sealed));
+      } catch {
+        // The next save replaces the tab, so keep what could not be read.
+        copyFileSync(this.path, `${this.path}.locked-tabs`);
+        return { active: false, title: 'Query', sql: `-- ถอดรหัส tab นี้ไม่ได้ ข้อมูลเดิมเก็บไว้ที่ ${this.path}.locked-tabs` };
+      }
+    });
+  }
+
+  /** Called on every keystroke in an editor, so the file is written a moment later. */
+  saveTabs(connectionId: string, tabs: TSavedTab[]): void {
+    if (!this.data.connections.some((c) => c.id === connectionId)) return;
+    const stored = tabs.map((tab) => {
+      // Same rule as history: such a statement, or a filter on such a column, may hold a secret.
+      const text = JSON.stringify(tab);
+      return /password/i.test(text) ? { sealed: this.crypt.encrypt(text) } : tab;
+    });
+    this.data = { ...this.data, tabs: { ...this.data.tabs, [connectionId]: stored } };
+    this.pending ??= setTimeout(this.flush, 500);
+  }
+
+  flush = (): void => {
+    if (!this.pending) return;
+    clearTimeout(this.pending);
+    this.pending = undefined;
+    try {
+      this.save({});
+    } catch (e) {
+      console.error('tabs not saved', e);
+    }
+  };
 
   sshHost = (host: string): string | undefined => this.data.sshHosts[host];
   trustSshHost = (host: string, fingerprint: string) =>

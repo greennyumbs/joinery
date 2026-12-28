@@ -3,21 +3,29 @@ import type { IField, TCell, TExportFormat, TRow } from './types';
 const csvCell = (v: TCell) => {
   if (v === null) return '';
   // An empty string is quoted, so it stays distinct from NULL.
-  return v === '' || /[",\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
+  return v === '' || /[",\t\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
 };
 
 const BOOL = 16;
 const JSON_TYPES = new Set([114, 3802]);
 const NUMBERS = new Set([21, 23, 700, 701]);
+const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i;
 
-/** int8 and numeric stay strings: a JSON number would lose digits in most readers. */
+/**
+ * int8 and numeric stay strings: a JSON number would lose digits in most readers.
+ * An edited cell holds what was typed, so it may be `true` for a bool or no number at all.
+ */
 function jsonCell(v: TCell, oid: number): string {
   if (v === null) return 'null';
-  if (oid === BOOL) return v === 't' ? 'true' : 'false';
+  if (oid === BOOL && /^(t|true)$/i.test(v)) return 'true';
+  if (oid === BOOL && /^(f|false)$/i.test(v)) return 'false';
   if (JSON_TYPES.has(oid)) return v;
-  if (NUMBERS.has(oid) && Number.isFinite(Number(v))) return v;
+  if (NUMBERS.has(oid) && JSON_NUMBER.test(v)) return v;
   return JSON.stringify(v);
 }
+
+/** What Cmd+C puts on the clipboard for whole rows; spreadsheets paste it into cells. */
+export const toTsv = (rows: TRow[]) => rows.map((row) => row.map((v) => (v === '' ? '' : csvCell(v))).join('\t')).join('\n');
 
 /** Chunk writer, so a large table never has to fit in memory. */
 export function exporter(fields: IField[], format: TExportFormat) {
