@@ -1,0 +1,43 @@
+import type { IField, TCell, TExportFormat, TRow } from './types';
+
+const csvCell = (v: TCell) => {
+  if (v === null) return '';
+  // An empty string is quoted, so it stays distinct from NULL.
+  return v === '' || /[",\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
+};
+
+const BOOL = 16;
+const JSON_TYPES = new Set([114, 3802]);
+const NUMBERS = new Set([21, 23, 700, 701]);
+
+/** int8 and numeric stay strings: a JSON number would lose digits in most readers. */
+function jsonCell(v: TCell, oid: number): string {
+  if (v === null) return 'null';
+  if (oid === BOOL) return v === 't' ? 'true' : 'false';
+  if (JSON_TYPES.has(oid)) return v;
+  if (NUMBERS.has(oid) && Number.isFinite(Number(v))) return v;
+  return JSON.stringify(v);
+}
+
+/** Chunk writer, so a large table never has to fit in memory. */
+export function exporter(fields: IField[], format: TExportFormat) {
+  if (format === 'csv') {
+    const line = (row: TRow) => `${row.map(csvCell).join(',')}\r\n`;
+    return { head: line(fields.map((f) => f.name)), chunk: (rows: TRow[]) => rows.map(line).join(''), tail: '' };
+  }
+  let first = true;
+  // Repeated names (a.id, b.id) would overwrite each other in an object.
+  const used = new Set<string>();
+  const keys = fields.map(({ name }) => {
+    let key = name;
+    for (let n = 2; used.has(key); n++) key = `${name}_${n}`;
+    used.add(key);
+    return JSON.stringify(key);
+  });
+  const object = (row: TRow) => {
+    const prefix = first ? '\n' : ',\n';
+    first = false;
+    return `${prefix}  {${row.map((v, i) => `${keys[i]}: ${jsonCell(v, fields[i].oid)}`).join(', ')}}`;
+  };
+  return { head: '[', chunk: (rows: TRow[]) => rows.map(object).join(''), tail: '\n]\n' };
+}

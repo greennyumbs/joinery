@@ -1,0 +1,442 @@
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
+  IconFilter,
+  IconPlus,
+  IconRefresh,
+  IconTrash,
+} from '@tabler/icons-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { previewWrites } from '../../shared/sql';
+import {
+  FILTER_OPS,
+  type IChangeSet,
+  type IFilter,
+  type IPage,
+  type IRelation,
+  type ISort,
+  type IStructure,
+  type ITableQuery,
+  type TCell,
+  type TExportFormat,
+  type TFilterOp,
+  type TRow,
+  type TValues,
+} from '../../shared/types';
+import { api, messageOf } from './api';
+import { DataGrid } from './DataGrid';
+import { Modal, useMenu } from './ui';
+
+const PAGE = 300;
+
+interface IEdits {
+  updates: Record<number, TValues>;
+  deletes: number[];
+  inserts: TValues[];
+}
+const NO_EDITS: IEdits = { updates: {}, deletes: [], inserts: [] };
+
+interface IProps {
+  connectionId: string;
+  relation: IRelation;
+  active: boolean;
+  writable: boolean;
+  onUnsaved: (count: number) => void;
+}
+
+export function TableTab({ connectionId, relation, active, writable, onUnsaved }: IProps) {
+  const { schema, name: table, kind } = relation;
+  const [structure, setStructure] = useState<IStructure | null>(null);
+  const [page, setPage] = useState<IPage | null>(null);
+  const [view, setView] = useState<'data' | 'structure'>('data');
+  const [filters, setFilters] = useState<IFilter[]>([]);
+  const [applied, setApplied] = useState<IFilter[]>([]);
+  const [sort, setSort] = useState<ISort | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [count, setCount] = useState<string | null>(null);
+  const [edits, setEdits] = useState<IEdits>(NO_EDITS);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+  const request = useRef(0);
+  /** Set at once, unlike `busy`, so a repeated Cmd+S cannot commit twice. */
+  const committing = useRef(false);
+
+  const editCount = new Set([...Object.keys(edits.updates).map(Number), ...edits.deletes]).size + edits.inserts.length;
+  useEffect(() => onUnsaved(editCount), [editCount]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const query = useCallback(
+    (over: Partial<ITableQuery>, keys: string[]): ITableQuery => ({
+      schema,
+      table,
+      filters: applied,
+      sort,
+      primaryKey: keys,
+      limit: PAGE,
+      offset,
+      ...over,
+    }),
+    [schema, table, applied, sort, offset],
+  );
+
+  /** Edits point at rows by index, so they never survive a reload. */
+  const load = async (over: Partial<ITableQuery> = {}): Promise<boolean> => {
+    if (committing.current) return false;
+    if (editCount && !(await api.confirm('ทิ้งการแก้?', `มี ${editCount} รายการที่ยังไม่ commit`, 'ทิ้งการแก้'))) {
+      return false;
+    }
+    return reload(over);
+  };
+
+  const reload = async (over: Partial<ITableQuery> = {}): Promise<boolean> => {
+    const id = ++request.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const s = await api.getStructure(connectionId, schema, table);
+      const next = query(over, s.primaryKey);
+      const result = await api.fetchPage(connectionId, next);
+      if (id !== request.current) return false;
+      setStructure(s);
+      setPage(result);
+      setEdits(NO_EDITS);
+      setSort(next.sort);
+      setApplied(next.filters);
+      setOffset(next.offset);
+      if (over.filters) setCount(null);
+      return true;
+    } catch (e) {
+      if (id === request.current) setError(messageOf(e));
+      return false;
+    } finally {
+      if (id === request.current) setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const primaryKey = structure?.primaryKey ?? [];
+  const editable = writable && kind === 'table' && primaryKey.length > 0 && !busy;
+  const whyNot =
+    kind !== 'table'
+      ? 'แก้ได้เฉพาะ table'
+      : structure && !primaryKey.length
+        ? 'ไม่มี primary key จึงแก้ไม่ได้'
+        : !writable
+          ? 'Read-only'
+          : null;
+
+  const columns = useMemo(
+    () =>
+      (page?.columns ?? []).map((name) => {
+        const meta = structure?.columns.find((c) => c.name === name);
+        return { name, type: meta?.type, readOnly: meta?.readOnly, isKey: structure?.primaryKey.includes(name) };
+      }),
+    [page, structure],
+  );
+  const loaded = page?.rows.length ?? 0;
+  const rows = useMemo<TRow[]>(() => {
+    if (!page) return [];
+    const patched = page.rows.map((row, r) => {
+      const change = edits.updates[r];
+      return change ? row.map((v, c) => (Object.hasOwn(change, page.columns[c]) ? change[page.columns[c]] : v)) : row;
+    });
+    return [...patched, ...edits.inserts.map((row) => page.columns.map((c) => (Object.hasOwn(row, c) ? row[c] : null)))];
+  }, [page, edits]);
+
+  const edit = (r: number, c: number, value: TCell | undefined) => {
+    const column = page!.columns[c];
+    setEdits((prev) => {
+      if (r >= loaded) {
+        const inserts = prev.inserts.map((row, i) => {
+          if (i !== r - loaded) return row;
+          const { [column]: _old, ...rest } = row;
+          return value === undefined ? rest : { ...rest, [column]: value };
+        });
+        return { ...prev, inserts };
+      }
+      const { [column]: _old, ...rest } = prev.updates[r] ?? {};
+      const change = value === undefined || page!.rows[r][c] === value ? rest : { ...rest, [column]: value };
+      const { [r]: _row, ...others } = prev.updates;
+      return { ...prev, updates: Object.keys(change).length ? { ...others, [r]: change } : others };
+    });
+  };
+
+  const toggleDelete = (r: number) =>
+    setEdits((prev) => {
+      if (r >= loaded) return { ...prev, inserts: prev.inserts.filter((_, i) => i !== r - loaded) };
+      const deletes = prev.deletes.includes(r) ? prev.deletes.filter((x) => x !== r) : [...prev.deletes, r];
+      return { ...prev, deletes };
+    });
+
+  const changes = (): IChangeSet => {
+    const pick = (r: number, names: string[]): TValues =>
+      Object.fromEntries(names.map((n) => [n, page!.rows[r][page!.columns.indexOf(n)]]));
+    return {
+      schema,
+      table,
+      updates: Object.entries(edits.updates)
+        .filter(([r]) => !edits.deletes.includes(Number(r)))
+        .map(([r, change]) => ({
+          key: pick(Number(r), primaryKey),
+          original: pick(Number(r), Object.keys(change)),
+          changes: change,
+        })),
+      deletes: edits.deletes.map((r) => ({ key: pick(r, primaryKey), original: pick(r, page!.columns) })),
+      inserts: edits.inserts,
+    };
+  };
+
+  const commit = async () => {
+    if (!editCount || busy || committing.current) return;
+    committing.current = true;
+    setPreview(false);
+    setBusy(true);
+    setError(null);
+    try {
+      const n = await api.commitChanges(connectionId, changes());
+      setNotice(`Commit แล้ว ${n} รายการ`);
+      setEdits(NO_EDITS);
+      setCount(null);
+      await reload();
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      committing.current = false;
+      setBusy(false);
+    }
+  };
+
+  const exportAs = async (format: TExportFormat) => {
+    setNotice('กำลัง export…');
+    try {
+      const path = await api.exportTable(connectionId, query({}, primaryKey), format);
+      setNotice(path && `บันทึกแล้ว: ${path}`);
+    } catch (e) {
+      setNotice(null);
+      setError(messageOf(e));
+    }
+  };
+
+  const countExactly = async () => {
+    setCount('…');
+    try {
+      setCount(Number(await api.countRows(connectionId, query({}, primaryKey))).toLocaleString());
+    } catch (e) {
+      setCount(null);
+      setError(messageOf(e));
+    }
+  };
+
+  useMenu(active, { refresh: () => void load(), commit: () => void commit() });
+
+  const nextSort = (column: string): ISort | null =>
+    sort?.column !== column ? { column, desc: false } : sort.desc ? null : { column, desc: true };
+  const estimate = !applied.length && relation.estimate >= 0 ? `~${relation.estimate.toLocaleString()}` : '?';
+
+  return (
+    <section className="tab-body" hidden={!active} aria-label={`${schema}.${table}`}>
+      {view === 'data' && (
+        <form
+          className="filters"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void load({ filters, offset: 0 });
+          }}
+        >
+          {filters.map((f, i) => {
+            const set = (patch: Partial<IFilter>) => setFilters(filters.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+            return (
+              <span className="filter" key={i}>
+                <select aria-label="Column" value={f.column} onChange={(e) => set({ column: e.target.value })}>
+                  {structure?.columns.map((c) => <option key={c.name}>{c.name}</option>)}
+                </select>
+                <select aria-label="Operator" value={f.op} onChange={(e) => set({ op: e.target.value as TFilterOp })}>
+                  {FILTER_OPS.map((op) => <option key={op}>{op}</option>)}
+                </select>
+                {!f.op.startsWith('is') && (
+                  <input aria-label="Value" autoFocus value={f.value} onChange={(e) => set({ value: e.target.value })} />
+                )}
+                <button
+                  type="button"
+                  className="icon"
+                  aria-label="ลบ filter"
+                  onClick={() => {
+                    const rest = filters.filter((_, j) => j !== i);
+                    void load({ filters: rest, offset: 0 }).then((ok) => ok && setFilters(rest));
+                  }}
+                >
+                  <IconTrash size={14} />
+                </button>
+              </span>
+            );
+          })}
+          <button
+            type="button"
+            disabled={!structure}
+            onClick={() => setFilters([...filters, { column: structure!.columns[0]?.name ?? '', op: '=', value: '' }])}
+          >
+            <IconFilter size={14} /> Filter
+          </button>
+          {filters.length > 0 && <button className="primary">Apply</button>}
+        </form>
+      )}
+      {error && (
+        <pre className="error" role="alert">
+          {error}
+        </pre>
+      )}
+      {view === 'data' ? (
+        page && (
+          <DataGrid
+            key={page.columns.join('\0')}
+            label={`ข้อมูล ${table}`}
+            source={page}
+            loadedValue={(r, c) => (r < loaded ? page.rows[r][c] : undefined)}
+            columns={columns}
+            rows={rows}
+            firstRow={offset + 1}
+            sort={sort}
+            onSort={(column) => void load({ sort: nextSort(column), offset: 0 })}
+            onEdit={editable ? edit : undefined}
+            onToggleDelete={editable ? toggleDelete : undefined}
+            rowClass={(r) => (r >= loaded ? 'new' : edits.deletes.includes(r) ? 'deleted' : '')}
+            isEdited={(r, c) => r < loaded && Object.hasOwn(edits.updates[r] ?? {}, page.columns[c])}
+            placeholder={(r, c) => 
+              r >= loaded && !Object.hasOwn(edits.inserts[r - loaded] ?? {}, page.columns[c]) ? 'DEFAULT' : undefined
+            }
+          />
+        )
+      ) : (
+        <Structure structure={structure} />
+      )}
+      <footer className="bar">
+        <div className="segmented" role="group" aria-label="มุมมอง">
+          <button aria-pressed={view === 'data'} onClick={() => setView('data')}>
+            Data
+          </button>
+          <button aria-pressed={view === 'structure'} onClick={() => setView('structure')}>
+            Structure
+          </button>
+        </div>
+        {editable ? (
+          <button onClick={() => setEdits((e) => ({ ...e, inserts: [...e.inserts, {}] }))}>
+            <IconPlus size={14} /> Row
+          </button>
+        ) : (
+          whyNot && <span className="muted">{whyNot}</span>
+        )}
+        <button className="icon" aria-label="Refresh" title="Refresh (Cmd+R)" onClick={() => void load()}>
+          <IconRefresh size={15} className={busy ? 'spin' : ''} />
+        </button>
+        <button className="icon" aria-label="หน้าก่อน" disabled={!offset} onClick={() => void load({ offset: Math.max(0, offset - PAGE) })}>
+          <IconChevronLeft size={15} />
+        </button>
+        <span className="muted">
+          {loaded ? `${offset + 1}–${offset + loaded}` : 0} /{' '}
+          <button className="link" title="นับจำนวนจริง" onClick={() => void countExactly()}>
+            {count ?? estimate}
+          </button>
+        </span>
+        <button className="icon" aria-label="หน้าถัดไป" disabled={!page?.hasMore} onClick={() => void load({ offset: offset + PAGE })}>
+          <IconChevronRight size={15} />
+        </button>
+        <ExportButtons onExport={(f) => void exportAs(f)} />
+        <span className="muted grow" aria-live="polite">
+          {notice}
+        </span>
+        {editCount > 0 && (
+          <>
+            <span className="pending">แก้ค้าง {editCount}</span>
+            <button onClick={() => setEdits(NO_EDITS)}>Discard</button>
+            <button onClick={() => setPreview(true)}>Preview SQL</button>
+            <button className="primary" disabled={busy} title="Cmd+S" onClick={() => void commit()}>
+              Commit
+            </button>
+          </>
+        )}
+      </footer>
+      {preview && (
+        <Modal wide title="SQL ที่จะรัน" onClose={() => setPreview(false)}>
+          <pre className="sql-preview">{previewWrites(changes())}</pre>
+          <footer>
+            <span className="muted grow">รันใน transaction เดียว</span>
+            <button className="primary" onClick={() => void commit()}>
+              Commit
+            </button>
+          </footer>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
+export function ExportButtons({ onExport }: { onExport: (format: TExportFormat) => void }) {
+  return (
+    <span className="exports">
+      <IconDownload size={14} aria-hidden />
+      <button onClick={() => onExport('csv')} aria-label="Export CSV">
+        CSV
+      </button>
+      <button onClick={() => onExport('json')} aria-label="Export JSON">
+        JSON
+      </button>
+    </span>
+  );
+}
+
+function Structure({ structure }: { structure: IStructure | null }) {
+  if (!structure) return <div className="empty">กำลังโหลด…</div>;
+  const list = (title: string, items: { name: string; definition: string }[]) =>
+    items.length > 0 && (
+      <>
+        <h3>{title}</h3>
+        <table>
+          <tbody>
+            {items.map((x) => (
+              <tr key={x.name}>
+                <th scope="row">{x.name}</th>
+                <td>{x.definition}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </>
+    );
+  return (
+    <div className="structure">
+      <h3>Columns</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Type</th>
+            <th>Nullable</th>
+            <th>Default</th>
+            <th>Comment</th>
+          </tr>
+        </thead>
+        <tbody>
+          {structure.columns.map((c) => (
+            <tr key={c.name}>
+              <th scope="row">
+                {c.name}
+                {structure.primaryKey.includes(c.name) && <span className="tag">PK</span>}
+              </th>
+              <td>{c.type}</td>
+              <td>{c.notNull ? 'NOT NULL' : 'yes'}</td>
+              <td>{c.default}</td>
+              <td>{c.comment}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {list('Indexes', structure.indexes)}
+      {list('Constraints', structure.constraints)}
+    </div>
+  );
+}

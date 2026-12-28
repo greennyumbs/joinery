@@ -1,0 +1,34 @@
+# GamblePlus
+
+A desktop PostgreSQL client for macOS: grouped connections, table browsing and editing, a SQL editor, and themes.
+Needs PostgreSQL 12 or later.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | Install dependencies (Node 20.19+) |
+| `npm run dev` | Run with hot reload; uses separate data ("PG Client Dev") |
+| `npm run dist` | Build `dist/<version>/mac-arm64/GamblePlus.app` and a `.dmg` |
+| `npm run typecheck` | Check types |
+| `npm run test:db` | Start the throwaway Postgres the tests need (port 55432) |
+| `npm test` | Unit and database tests |
+| `npm run test:e2e` | Build, then drive the real app |
+
+## Layout
+
+- `src/main` holds connections, passwords and files. `db.ts` runs every query, `store.ts` saves state, `tunnel.ts` does SSH.
+- `src/preload` exposes one `invoke` call; the UI cannot read a saved password.
+- `src/renderer` is the React UI. `styles.css` derives every colour from a theme's mode and accent. On its own it is the Classic UI; `glass.css` restyles it into the default Glass UI.
+- `src/shared` is pure code used by both sides: SQL building, statement splitting, export, URL parsing.
+
+## Behaviour worth knowing
+
+- Values are Postgres' own text, so `bigint`, `numeric` and `timestamptz` are never rounded.
+- Edits need a primary key. A commit is one transaction, and fails if a row changed since it was loaded.
+- `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
+- Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
+- `build/icon.png` is the app icon, a 1024×1024 export of `build/icon.svg`.
+- The app was called PG Client up to 0.3.1; its data folder and Keychain entry keep that name.
+- Data lives in `~/Library/Application Support/PG Client/state.json`. Passwords in it are encrypted with a Keychain key. SQL containing the word "password" is left out of history.
+- The build is ad-hoc signed. macOS may ask for Keychain access again after you install a new build.

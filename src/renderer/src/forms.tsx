@@ -1,0 +1,392 @@
+import { useState, type FormEvent } from 'react';
+import { needsReconnect } from '../../shared/connection';
+import type { IAppState, IConnection, IGroup, ISecrets, ISshConfig, ITheme, TEnv, TSslMode } from '../../shared/types';
+import { parsePgUrl } from '../../shared/url';
+import { api, messageOf } from './api';
+import { PRESETS } from './theme';
+import { Modal } from './ui';
+
+const ENV_COLOR: Record<TEnv, string> = { local: '#2e9e62', development: '#2a9d9d', staging: '#3d7fd6', production: '#d98a00' };
+
+export const newConnection = (groupId: string | null = null): IConnection => ({
+  id: crypto.randomUUID(),
+  name: '',
+  groupId,
+  env: 'local',
+  color: ENV_COLOR.local,
+  host: 'localhost',
+  port: 5432,
+  database: '',
+  user: 'postgres',
+  sslMode: 'disable',
+});
+
+export function ConnectionForm(props: {
+  initial: IConnection;
+  isNew: boolean;
+  groups: IGroup[];
+  /** Asks before the open session is dropped. */
+  confirmDisconnect: () => Promise<boolean>;
+  onDone: (state: IAppState, disconnected: boolean) => void;
+  onClose: () => void;
+}) {
+  const [conn, setConn] = useState(props.initial);
+  const [secrets, setSecrets] = useState<ISecrets>({});
+  const [url, setUrl] = useState('');
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = (patch: Partial<IConnection>) => setConn((c) => ({ ...c, ...patch }));
+  const setSsh = (patch: Partial<ISshConfig>) => setConn((c) => ({ ...c, ssh: { ...c.ssh!, ...patch } }));
+  const keep = props.isNew ? '' : 'เว้นว่าง = ใช้ค่าที่บันทึกไว้';
+
+  /** Fills the form, then clears the field so the password is not left readable on screen. */
+  const applyUrl = (text: string): boolean => {
+    if (!text.trim()) return false;
+    const parsed = parsePgUrl(text);
+    if (!parsed) {
+      setStatus({ ok: false, text: 'อ่าน URL นี้ไม่ได้ ถ้า password มี @ / ? # ต้อง encode ก่อน เช่น @ เป็น %40' });
+      return false;
+    }
+    const { env } = parsed.connection;
+    set({ ...(env && { color: ENV_COLOR[env] }), ...parsed.connection });
+    setSecrets((s) => ({ ...s, ...parsed.secrets }));
+    setUrl('');
+    setStatus(
+      parsed.connection.ssh?.auth === 'key'
+        ? { ok: true, text: 'เติมจาก URL แล้ว เหลือเลือกไฟล์ private key เพราะ URL ไม่มี path มาด้วย' }
+        : { ok: true, text: 'เติมจาก URL แล้ว' },
+    );
+    return true;
+  };
+
+  const guard = async (work: () => Promise<void>) => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      await work();
+    } catch (e) {
+      setStatus({ ok: false, text: messageOf(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const clean = (): IConnection => ({ ...conn, name: conn.name.trim() || conn.database || conn.host });
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void guard(async () => {
+      const reconnect = needsReconnect(props.initial, clean(), secrets);
+      if (reconnect && !(await props.confirmDisconnect())) return;
+      props.onDone(await api.saveConnection(clean(), secrets), reconnect);
+    });
+  };
+
+  return (
+    <Modal title={props.isNew ? 'New connection' : 'Edit connection'} onClose={props.onClose}>
+      <form onSubmit={submit} className="fields">
+        <label className="full">
+          Connection URL
+          <input
+            value={url}
+            placeholder="วาง postgresql:// หรือ postgresql+ssh:// แล้วเติมให้"
+            onChange={(e) => {
+              setUrl(e.target.value);
+              setStatus(null);
+            }}
+            onPaste={(e) => {
+              if (applyUrl(e.clipboardData.getData('text/plain'))) e.preventDefault();
+            }}
+            onBlur={() => applyUrl(url)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              applyUrl(url);
+            }}
+          />
+        </label>
+        <label>
+          ชื่อ
+          <input autoFocus value={conn.name} onChange={(e) => set({ name: e.target.value })} />
+        </label>
+        <label>
+          Group
+          <select value={conn.groupId ?? ''} onChange={(e) => set({ groupId: e.target.value || null })}>
+            <option value="">ไม่มี</option>
+            {props.groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Environment
+          <select
+            value={conn.env}
+            onChange={(e) => {
+              const env = e.target.value as TEnv;
+              set({ env, ...(conn.color === ENV_COLOR[conn.env] && { color: ENV_COLOR[env] }) });
+            }}
+          >
+            <option>local</option>
+            <option>development</option>
+            <option>staging</option>
+            <option>production</option>
+          </select>
+        </label>
+        <label>
+          สี
+          <input type="color" value={conn.color} onChange={(e) => set({ color: e.target.value })} />
+        </label>
+        <label>
+          Host
+          <input required value={conn.host} onChange={(e) => set({ host: e.target.value.trim() })} />
+        </label>
+        <label>
+          Port
+          <input type="number" required min={1} max={65535} value={conn.port || ''} onChange={(e) => set({ port: Number(e.target.value) })} />
+        </label>
+        <label>
+          User
+          <input required value={conn.user} onChange={(e) => set({ user: e.target.value })} />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            placeholder={keep}
+            value={secrets.password ?? ''}
+            onChange={(e) => setSecrets((s) => ({ ...s, password: e.target.value || undefined }))}
+          />
+        </label>
+        <label>
+          Database
+          <input value={conn.database} placeholder={conn.user} onChange={(e) => set({ database: e.target.value })} />
+        </label>
+        <label>
+          SSL
+          <select value={conn.sslMode} onChange={(e) => set({ sslMode: e.target.value as TSslMode })}>
+            <option value="disable">disable</option>
+            <option value="require">require (ไม่ตรวจ certificate)</option>
+            <option value="verify-full">verify-full</option>
+          </select>
+        </label>
+        {conn.sslMode === 'verify-full' && (
+          <FileField label="CA certificate (ถ้ามี)" value={conn.caPath} onChange={(caPath) => set({ caPath })} />
+        )}
+        <label className="check full">
+          <input
+            type="checkbox"
+            checked={!!conn.ssh}
+            onChange={(e) => set({ ssh: e.target.checked ? { host: '', port: 22, user: '', auth: 'agent' } : undefined })}
+          />
+          ต่อผ่าน SSH tunnel
+        </label>
+        {conn.ssh && (
+          <>
+            <label>
+              SSH host
+              <input required value={conn.ssh.host} onChange={(e) => setSsh({ host: e.target.value.trim() })} />
+            </label>
+            <label>
+              SSH port
+              <input type="number" required min={1} max={65535} value={conn.ssh.port || ''} onChange={(e) => setSsh({ port: Number(e.target.value) })} />
+            </label>
+            <label>
+              SSH user
+              <input required value={conn.ssh.user} onChange={(e) => setSsh({ user: e.target.value })} />
+            </label>
+            <label>
+              Login ด้วย
+              <select value={conn.ssh.auth} onChange={(e) => setSsh({ auth: e.target.value as ISshConfig['auth'] })}>
+                <option value="agent">SSH agent</option>
+                <option value="key">Private key</option>
+                <option value="password">Password</option>
+              </select>
+            </label>
+            {conn.ssh.auth === 'key' && (
+              <FileField required label="Private key" value={conn.ssh.keyPath} onChange={(keyPath) => setSsh({ keyPath })} />
+            )}
+            {conn.ssh.auth !== 'agent' && (
+              <label className="full">
+                {conn.ssh.auth === 'key' ? 'Passphrase (ถ้ามี)' : 'SSH password'}
+                <input
+                  type="password"
+                  placeholder={keep}
+                  value={secrets.ssh ?? ''}
+                  onChange={(e) => setSecrets((s) => ({ ...s, ssh: e.target.value || undefined }))}
+                />
+              </label>
+            )}
+          </>
+        )}
+        <pre className={`full ${status?.ok ? 'success' : 'error'}`} role="status" hidden={!status}>
+          {status?.text}
+        </pre>
+        <footer className="full">
+          {!props.isNew && (
+            <>
+              <button type="button" onClick={() => void guard(async () => props.onDone(await api.duplicateConnection(conn.id), false))}>
+                Duplicate
+              </button>
+              <button
+                type="button"
+                className="danger"
+                onClick={() =>
+                  void guard(async () => {
+                    const detail = 'ลบ connection, password และ history ของมันออกจากเครื่องนี้ ไม่กระทบ database';
+                    if ((await props.confirmDisconnect()) && (await api.confirm(`ลบ "${props.initial.name}"?`, detail, 'ลบ'))) {
+                      props.onDone(await api.deleteConnection(conn.id), true);
+                    }
+                  })
+                }
+              >
+                Delete
+              </button>
+            </>
+          )}
+          <span className="grow" />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={(e) =>
+              e.currentTarget.form!.reportValidity() &&
+              void guard(async () => {
+                const version = await api.testConnection(clean(), secrets);
+                setStatus({ ok: true, text: `ต่อได้ PostgreSQL ${version}` });
+              })
+            }
+          >
+            Test
+          </button>
+          <button className="primary" disabled={busy}>
+            Save
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+function FileField(props: { label: string; required?: boolean; value?: string; onChange: (path: string | undefined) => void }) {
+  return (
+    <div className="full file">
+      <label>
+        {props.label}
+        <input required={props.required} value={props.value ?? ''} placeholder="~/.ssh/id_ed25519" onChange={(e) => props.onChange(e.target.value || undefined)} />
+      </label>
+      <button type="button" onClick={() => void api.pickFile().then((path) => path && props.onChange(path))}>
+        เลือกไฟล์
+      </button>
+    </div>
+  );
+}
+
+export function GroupForm(props: {
+  group: IGroup | null;
+  onDone: (state: IAppState) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(props.group?.name ?? '');
+  return (
+    <Modal title={props.group ? 'Edit group' : 'New group'} onClose={props.onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) return;
+          void api.saveGroup({ ...props.group, id: props.group?.id ?? crypto.randomUUID(), name: name.trim() }).then(props.onDone);
+        }}
+      >
+        <label>
+          ชื่อ group
+          <input autoFocus required value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <footer>
+          {props.group && (
+            <button type="button" className="danger" onClick={() => void api.deleteGroup(props.group!.id).then(props.onDone)}>
+              ลบ group (เก็บ connection ไว้)
+            </button>
+          )}
+          <span className="grow" />
+          <button className="primary">Save</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+export function ThemePicker(props: { state: IAppState; onChange: (state: IAppState) => void; onClose: () => void }) {
+  const { themeId, themes } = props.state;
+  const [draft, setDraft] = useState<Omit<ITheme, 'id'>>({ name: '', mode: 'dark', accent: '#e0457b' });
+  const option = (theme: ITheme, custom: boolean) => (
+    <div key={theme.id} className="theme">
+      <button aria-pressed={themeId === theme.id} onClick={() => void api.setTheme(theme.id).then(props.onChange)}>
+        <i className="swatch" style={{ background: `linear-gradient(135deg, ${theme.mode === 'dark' ? '#141212' : '#fff'} 50%, ${theme.accent} 50%)` }} />
+        {theme.name}
+      </button>
+      {custom && (
+        <button aria-label={`ลบ ${theme.name}`} onClick={() => void api.deleteTheme(theme.id).then(props.onChange)}>
+          ลบ
+        </button>
+      )}
+    </div>
+  );
+  return (
+    <Modal title="Theme" onClose={props.onClose}>
+      <div className="uis" role="group" aria-label="รูปแบบ UI">
+        {(['glass', 'classic'] as const).map((ui) => (
+          <button key={ui} aria-pressed={props.state.ui === ui} onClick={() => void api.setUi(ui).then(props.onChange)}>
+            <i className={`ui-preview ${ui}`} aria-hidden>
+              <i />
+              <i />
+              <i />
+            </i>
+            {ui === 'glass' ? 'Glass' : 'Classic'}
+          </button>
+        ))}
+      </div>
+      {props.state.ui === 'glass' && (
+        <label className="check reflection">
+          <input type="checkbox" checked={props.state.reflection} onChange={(e) => void api.setReflection(e.target.checked).then(props.onChange)} />
+          แสงเงาพาดเฉียง
+        </label>
+      )}
+      <div className="themes">
+        <div className="theme">
+          <button aria-pressed={themeId === 'system'} onClick={() => void api.setTheme('system').then(props.onChange)}>
+            <i className="swatch" style={{ background: 'linear-gradient(135deg, #fff 50%, #141212 50%)' }} />
+            ตามระบบ
+          </button>
+        </div>
+        {PRESETS.map((t) => option(t, false))}
+        {themes.map((t) => option(t, true))}
+      </div>
+      <form
+        className="fields"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void api.saveTheme({ ...draft, name: draft.name.trim() || draft.accent, id: crypto.randomUUID() }).then(props.onChange);
+        }}
+      >
+        <label>
+          ชื่อ theme ใหม่
+          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+        </label>
+        <label>
+          พื้นหลัง
+          <select value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value as ITheme['mode'] })}>
+            <option value="light">ขาว</option>
+            <option value="dark">ดำ</option>
+          </select>
+        </label>
+        <label>
+          สีหลัก
+          <input type="color" value={draft.accent} onChange={(e) => setDraft({ ...draft, accent: e.target.value })} />
+        </label>
+        <footer className="full">
+          <span className="grow" />
+          <button className="primary">บันทึกและใช้</button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}

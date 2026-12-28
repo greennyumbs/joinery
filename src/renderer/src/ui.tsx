@@ -1,0 +1,51 @@
+import { IconX } from '@tabler/icons-react';
+import { Component, useEffect, useRef, type ReactNode } from 'react';
+import type { TMenuAction } from '../../shared/types';
+
+export function Modal(props: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    <dialog ref={ref} className={props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose}>
+      <header>
+        <h2>{props.title}</h2>
+        <button className="icon" aria-label="ปิด" onClick={() => ref.current?.close()}>
+          <IconX size={16} />
+        </button>
+      </header>
+      {props.children}
+    </dialog>
+  );
+}
+
+/** Runs menu shortcuts while `active`; always calls the latest handlers. */
+export function useMenu(active: boolean, handlers: Partial<Record<TMenuAction, () => void>>) {
+  const latest = useRef(handlers);
+  useEffect(() => {
+    latest.current = handlers;
+  });
+  useEffect(() => {
+    if (!active) return;
+    return window.bridge.onMenu((action) => {
+      // A modal owns the keyboard while it is open.
+      if (!document.querySelector('dialog[open]')) latest.current[action]?.();
+    });
+  }, [active]);
+}
+
+/** A bug in one tab must not take down the others and their pending edits. */
+export class TabBoundary extends Component<{ active: boolean; children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError = (error: Error) => ({ error });
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <pre className="error" role="alert" hidden={!this.props.active}>
+        Tab นี้มีข้อผิดพลาด ปิดแล้วเปิดใหม่{'\n'}
+        {this.state.error.message}
+      </pre>
+    );
+  }
+}

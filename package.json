@@ -1,0 +1,72 @@
+{
+  "name": "gambleplus",
+  "productName": "GamblePlus",
+  "version": "0.4.1",
+  "description": "Desktop PostgreSQL client",
+  "author": "gambleplus",
+  "private": true,
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "electron-vite build && vitest run --config vitest.e2e.config.ts",
+    "test:db": "docker run -d --rm --name pg-client-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17",
+    "dist": "electron-vite build && electron-builder --mac"
+  },
+  "build": {
+    "appId": "local.pgclient.app",
+    "files": [
+      "out/**"
+    ],
+    "directories": {
+      "output": "dist/${version}"
+    },
+    "mac": {
+      "target": [
+        "dir",
+        "dmg"
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "npmRebuild": false
+  },
+  "dependencies": {
+    "@fontsource-variable/anuphan": "^6.0.1",
+    "pg": "^8.23.1",
+    "pg-cursor": "^2.22.1",
+    "ssh2": "^2.0.0"
+  },
+  "devDependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-sql": "^6.10.0",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@lezer/highlight": "^1.2.5",
+    "@tabler/icons-react": "^3.63.0",
+    "@tanstack/react-virtual": "^3.15.4",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/pg-cursor": "^2.7.2",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ssh2": "^1.15.6",
+    "@vitejs/plugin-react": "^6.4.0",
+    "codemirror": "^6.0.2",
+    "electron": "^41.7.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^4.1.12"
+  }
+}
