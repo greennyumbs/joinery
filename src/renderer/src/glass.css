@@ -120,7 +120,8 @@
   & .titlebar { background: none; border: 0; padding-right: 14px; }
   & .titlebar b { font-size: 15px; font-weight: 600; }
 
-  & .sidebar, & main { border-radius: 18px; backdrop-filter: blur(40px) saturate(1.5); box-shadow: var(--float); }
+  /* No backdrop-filter: it took some 400 MB of GPU memory, and the backdrop is a soft gradient already. */
+  & .sidebar, & main { border-radius: 18px; box-shadow: var(--float); }
   & .sidebar {
     margin: 0 12px 12px; padding: 12px 10px; gap: 6px; border: 0;
     /* The same reflection as the canvas, shifted by this pane's own offset so the edges line up. */
