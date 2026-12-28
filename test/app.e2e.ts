@@ -524,6 +524,6 @@ test('the renamed app still opens the data folder of PG Client', async () => {
   await other.firstWindow();
   const found = await other.evaluate(({ app: a }) => ({ name: a.name, folder: a.getPath('userData') }));
   await other.close();
-  expect(found.name).toBe('GamblePlus');
+  expect(found.name).toBe('Joinery');
   expect(found.folder).toContain(join(home, 'Library/Application Support/PG Client'));
 });

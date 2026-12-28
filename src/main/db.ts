@@ -147,7 +147,7 @@ export class Database {
         ssl: sslOptions(conn),
         connectionTimeoutMillis: 15_000,
         keepAlive: true,
-        application_name: 'GamblePlus',
+        application_name: 'Joinery',
         types: RAW,
       };
       return { config, tunnel };

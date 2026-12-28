@@ -1,9 +1,9 @@
 {
-  "name": "gambleplus",
-  "productName": "GamblePlus",
-  "version": "0.5.0",
+  "name": "joinery",
+  "productName": "Joinery",
+  "version": "0.6.1",
   "description": "Desktop PostgreSQL client",
-  "author": "gambleplus",
+  "author": "joinery",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",

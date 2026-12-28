@@ -210,7 +210,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             )}
           </>
         ) : (
-          <b>GamblePlus</b>
+          <b>Joinery</b>
         )}
         <span className="grow" />
         {session?.status === 'open' && (

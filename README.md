@@ -1,4 +1,4 @@
-# GamblePlus
+# Joinery
 
 A desktop PostgreSQL client for macOS: grouped connections, table browsing and editing, a SQL editor, and themes.
 Needs PostgreSQL 12 or later.
@@ -9,7 +9,7 @@ Needs PostgreSQL 12 or later.
 | --- | --- |
 | `npm install` | Install dependencies (Node 20.19+) |
 | `npm run dev` | Run with hot reload; uses separate data ("PG Client Dev") |
-| `npm run dist` | Build `dist/<version>/mac-arm64/GamblePlus.app` and a `.dmg` |
+| `npm run dist` | Build `dist/<version>/mac-arm64/Joinery.app` and a `.dmg` |
 | `npm run typecheck` | Check types |
 | `npm run test:db` | Start the throwaway Postgres the tests need (port 55432) |
 | `npm test` | Unit and database tests |
@@ -31,6 +31,6 @@ Needs PostgreSQL 12 or later.
 - Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.
 - "Explain" plans a statement without running it. Its ANALYZE entry runs the statement, and asks first unless the connection is read-only.
 - `build/icon.png` is the app icon, a 1024×1024 export of `build/icon.svg`.
-- The app was called PG Client up to 0.3.1; its data folder and Keychain entry keep that name.
+- The app was called PG Client up to 0.3.1 and GamblePlus up to 0.5.0. Its data folder and Keychain entry keep the first name.
 - Data lives in `~/Library/Application Support/PG Client/state.json`. Passwords in it are encrypted with a Keychain key. SQL containing the word "password" is left out of history, and encrypted when it is kept as an unsaved draft.
 - The build is ad-hoc signed. macOS may ask for Keychain access again after you install a new build.

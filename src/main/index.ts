@@ -6,7 +6,7 @@ import type { IApi, TExportFormat, TMenuAction, TMenuEntry } from '../shared/typ
 import { Database, toError, writeFileSafely } from './db';
 import { Store } from './store';
 
-// GamblePlus was called PG Client up to 0.3.1. The data folder and the Keychain entry that encrypts
+// Joinery was first called PG Client. The data folder and the Keychain entry that encrypts
 // the saved passwords keep the old name, or an update would lose both. Electron takes the entry's
 // name from the app's name while it starts, so the real name comes back once it is ready.
 // A dev build has its own of each.
