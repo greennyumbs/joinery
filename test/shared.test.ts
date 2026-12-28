@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { needsReconnect } from '../src/shared/connection';
+import { copyLine, csvReader, guessDelimiter } from '../src/shared/csv';
 import { exporter, toTsv } from '../src/shared/export';
 import { formatSql } from '../src/shared/format';
 import { formatJson } from '../src/shared/json';
@@ -181,6 +182,32 @@ test('JSON stays valid for values that were typed but not committed', () => {
   const w = exporter(fields, 'json');
   const text = w.head + w.chunk([['true', ''], ['maybe', '007'], ['f', '-5']]) + w.tail;
   expect(JSON.parse(text)).toEqual([{ ok: true, n: '' }, { ok: 'maybe', n: '007' }, { ok: false, n: -5 }]);
+});
+
+test('csvReader reads the same rows wherever the pieces are cut', () => {
+  const text = 'a,b,c\r\n1,,""\n"x ""y"", z","two\r\nlines",5" pipe\r\n\nก็,"",last';
+  const rows = [['a', 'b', 'c'], ['1', null, ''], ['x "y", z', 'two\r\nlines', '5" pipe'], [null], ['ก็', '', 'last']];
+  for (let size = 1; size <= text.length; size++) {
+    const reader = csvReader(',');
+    const out = [];
+    for (let i = 0; i < text.length; i += size) out.push(...reader.push(text.slice(i, i + size)));
+    expect([...out, ...reader.end()]).toEqual(rows);
+  }
+  const all = (csv: string, delimiter = ',') => {
+    const reader = csvReader(delimiter);
+    return [...reader.push(csv), ...reader.end()];
+  };
+  expect(all('a|b\r1|2\r', '|')).toEqual([['a', 'b'], ['1', '2']]);
+  expect(all('1,')).toEqual([['1', null]]);
+  expect(all('""')).toEqual([['']]);
+  expect(all('')).toEqual([]);
+  expect(() => all('a,"b')).toThrow('ยังไม่ปิด');
+  expect(['a;b,c;d', 'a\tb', '"x;y;z",b', 'one'].map(guessDelimiter)).toEqual([';', '\t', ',', ',']);
+  // What export writes comes back as it was.
+  const values = [[null, '', 'a"b,c\n', '\\N'], ['x', ' y ', '\t', "'"]];
+  const w = exporter(['a', 'b', 'c', 'd'].map((name) => ({ name, oid: 25 })), 'csv');
+  expect(all(w.head + w.chunk(values)).slice(1)).toEqual(values);
+  expect(copyLine([null, '', '\\N', 'a\tb\nc\r'])).toBe('\\N\t\t\\\\N\ta\\tb\\nc\\r\n');
 });
 
 test('toTsv quotes only what would break the cells apart', () => {

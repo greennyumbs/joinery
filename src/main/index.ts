@@ -3,6 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, type
 import { needsReconnect } from '../shared/connection';
 import { exporter } from '../shared/export';
 import type { IApi, TExportFormat, TMenuAction, TMenuEntry } from '../shared/types';
+import { CsvFiles } from './csv';
 import { Database, toError, writeFileSafely } from './db';
 import { Store } from './store';
 
@@ -43,6 +44,7 @@ function showMenu(entries: TMenuEntry[]): Promise<number | null> {
 }
 
 function createApi(store: Store, db: Database): IApi {
+  const csv = new CsvFiles();
   return {
     getState: async () => store.state(),
     saveConnection: async (connection, secrets) => {
@@ -121,6 +123,16 @@ function createApi(store: Store, db: Database): IApi {
       }
       return path;
     },
+
+    openCsv: async () => {
+      const filters = [{ name: 'CSV', extensions: ['csv', 'tsv', 'txt'] }];
+      const { filePaths } = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters });
+      return filePaths[0] ? csv.open(filePaths[0]) : null;
+    },
+    readCsv: (file, delimiter) => csv.reopen(file, delimiter),
+    importCsv: (id, file, spec) => db.importCsv(id, csv.get(file), spec),
+    importProgress: async () => db.importProgress(),
+    cancelImport: async () => db.cancelImport(),
 
     pickFile: async () => {
       const options = { properties: ['openFile' as const, 'showHiddenFiles' as const], defaultPath: join(app.getPath('home'), '.ssh') };

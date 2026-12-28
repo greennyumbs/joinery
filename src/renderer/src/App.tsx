@@ -1,9 +1,10 @@
 import { IconCode, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { relation as sqlName } from '../../shared/sql';
-import type { IAppState, IConnection, IFilter, IGroup, IRelation, TSavedTab } from '../../shared/types';
+import type { IAppState, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
 import { api, messageOf } from './api';
 import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
+import { ImportDialog } from './ImportDialog';
 import { QueryTab } from './QueryTab';
 import { relationKey, Sidebar, type ISession } from './Sidebar';
 import { TableTab } from './TableTab';
@@ -15,6 +16,14 @@ import { Modal, popup, TabBoundary, useMenu } from './ui';
  * and `sql` is only what the tab started with.
  */
 type TTab = { id: string; connectionId: string } & ({ relation: IRelation; filters: IFilter[]; linked: boolean } | { title: string; sql: string });
+interface IPendingImport {
+  connectionId: string;
+  relation: IRelation;
+  structure: IStructure;
+  file: ICsv;
+  /** The tab it was started from. */
+  tabId: string | null;
+}
 type TDialog =
   | { kind: 'connection'; connection: IConnection; isNew: boolean }
   | { kind: 'group'; group: IGroup | null }
@@ -40,6 +49,9 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
   const [activeTabs, setActiveTabs] = useState<Record<string, string>>({});
   const [unsaved, setUnsaved] = useState<Record<string, number>>({});
   const [dialog, setDialog] = useState<TDialog | null>(null);
+  const [csv, setCsv] = useState<IPendingImport | null>(null);
+  /** The last import, for the tab that shows its table. */
+  const [imported, setImported] = useState<{ tabId: string; rows: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Current text of the SQL tabs; a ref, so typing does not render the whole app. */
   const drafts = useRef<Record<string, string>>({});
@@ -139,12 +151,30 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     setTabs((all) => [...all, tab]);
     activate(tab);
   };
-  const openRelation = (relation: IRelation) => {
+  const openRelation = (relation: IRelation): string => {
     // A tab that followed a foreign key shows only some rows, so it does not count.
     const existing = myTabs.find((t) => 'relation' in t && !(t.linked && t.filters.length) && relationKey(t.relation) === relationKey(relation));
-    if (existing) activate(existing);
-    else addTab({ id: crypto.randomUUID(), connectionId: current!, relation, filters: [], linked: false });
+    if (existing) {
+      activate(existing);
+      return existing.id;
+    }
+    const id = crypto.randomUUID();
+    addTab({ id, connectionId: current!, relation, filters: [], linked: false });
+    return id;
   };
+  const chooseCsv = async (relation: IRelation, tabId: string | null) => {
+    setError(null);
+    try {
+      const file = await api.openCsv();
+      if (!file) return;
+      const structure = await api.getStructure(current!, relation.schema, relation.name);
+      // Never swap the file under a dialog that is already open.
+      setCsv((open) => open ?? { connectionId: current!, relation, structure, file, tabId });
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  };
+  const closeImport = (done: IPendingImport) => setCsv((open) => (open === done ? null : open));
   const newQuery = (sql = '') => {
     if (session?.status !== 'open') return;
     let n = 1;
@@ -155,6 +185,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     void popup([
       { label: 'เปิด', run: () => openRelation(r) },
       { label: 'SELECT ใน SQL tab', run: () => newQuery(`SELECT * FROM ${sqlName(r.schema, r.name)} LIMIT 100;`) },
+      { label: 'Import CSV…', disabled: r.kind !== 'table' || !session?.writable, run: () => void chooseCsv(r, null) },
       null,
       { label: 'Copy ชื่อ', run: () => void api.copyText(r.name) },
     ]);
@@ -274,6 +305,8 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
               {...shared}
               relation={t.relation}
               initialFilters={t.filters}
+              imported={imported?.tabId === t.id ? imported : null}
+              onImport={() => void chooseCsv(t.relation, t.id)}
               onFilters={(filters) => setTabs((all) => all.map((x) => (x.id === t.id ? { ...x, filters } : x)))}
               opener={(schema, name) => {
                 const target = sessions[t.connectionId]?.relations.find((r) => relationKey(r) === relationKey({ schema, name }));
@@ -329,6 +362,18 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             if (!next.connections.some((c) => c.id === current)) setCurrent(null);
             done(next);
           }}
+        />
+      )}
+      {csv && (
+        <ImportDialog
+          {...csv}
+          onDone={(rows) => {
+            closeImport(csv);
+            const tabId = csv.tabId && tabs.some((t) => t.id === csv.tabId) ? csv.tabId : openRelation(csv.relation);
+            setImported({ tabId, rows });
+          }}
+          onLateError={(message) => setError(`Import CSV เข้า ${csv.relation.name}: ${message}`)}
+          onClose={() => closeImport(csv)}
         />
       )}
       {dialog?.kind === 'group' && <GroupForm group={dialog.group} onDone={done} onClose={() => setDialog(null)} />}

@@ -205,6 +205,32 @@ export interface ISessionInfo {
 
 export type TExportFormat = 'csv' | 'json';
 
+/** A chosen CSV file. */
+export interface ICsv {
+  /** Names the file, as it was when it was read, to the main process. */
+  id: string;
+  name: string;
+  encoding: string;
+  delimiter: string;
+  /** The first rows, with the header if there is one. */
+  sample: TRow[];
+  /** Including the header. */
+  rows: number;
+  /** Why the file cannot be imported. */
+  problem: string | null;
+}
+
+export interface ICsvImport {
+  schema: string;
+  table: string;
+  /** Target of each CSV column; null leaves it out. */
+  columns: (string | null)[];
+  encoding: string;
+  delimiter: string;
+  header: boolean;
+  emptyAsNull: boolean;
+}
+
 /** null draws a separator. */
 export type TMenuEntry = { label: string; enabled: boolean } | null;
 
@@ -246,6 +272,15 @@ export interface IApi {
   /** Resolves to the written path, or null when the user cancels. */
   exportTable(id: string, query: ITableQuery, format: TExportFormat): Promise<string | null>;
   exportRows(name: string, fields: IField[], rows: TRow[], format: TExportFormat): Promise<string | null>;
+
+  /** Asks for a file, which readCsv and importCsv then use by its id. */
+  openCsv(): Promise<ICsv | null>;
+  readCsv(file: string, delimiter: string): Promise<ICsv>;
+  /** All rows or none. Resolves to how many were added. */
+  importCsv(id: string, file: string, spec: ICsvImport): Promise<number>;
+  /** Rows sent so far by the running import. */
+  importProgress(): Promise<number>;
+  cancelImport(): Promise<void>;
 
   pickFile(): Promise<string | null>;
   /** A native menu at the pointer. Resolves to the index of the chosen entry. */

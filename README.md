@@ -20,12 +20,13 @@ Needs PostgreSQL 12 or later.
 - `src/main` holds connections, passwords and files. `db.ts` runs every query, `store.ts` saves state, `tunnel.ts` does SSH.
 - `src/preload` exposes one `invoke` call; the UI cannot read a saved password.
 - `src/renderer` is the React UI. `styles.css` derives every colour from a theme's mode and accent. On its own it is the Classic UI; `glass.css` restyles it into the default Glass UI.
-- `src/shared` is pure code used by both sides: SQL building, statement splitting, export, URL parsing.
+- `src/shared` is pure code used by both sides: SQL building, statement splitting, CSV, export, URL parsing.
 
 ## Behaviour worth knowing
 
 - Values are Postgres' own text, so `bigint`, `numeric` and `timestamptz` are never rounded.
 - Edits need a primary key. A commit is one transaction, and fails if a row changed since it was loaded.
+- CSV import runs as one `COPY` in one transaction, so it adds every row or none. It only adds rows; it never updates existing ones. An empty cell is NULL and `""` is an empty string, which is also how export writes them. A file that is not UTF-8 or UTF-16 is read as Windows-874, which Excel uses on a Thai Windows.
 - `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
 - Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
 - Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.

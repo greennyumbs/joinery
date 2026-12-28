@@ -6,6 +6,7 @@ import {
   IconPlus,
   IconRefresh,
   IconTrash,
+  IconUpload,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { insertRow, literal, previewWrites } from '../../shared/sql';
@@ -43,13 +44,17 @@ interface IProps {
   initialFilters: IFilter[];
   active: boolean;
   writable: boolean;
+  /** A finished import into this table. */
+  imported: { rows: number } | null;
+  onImport: () => void;
   onUnsaved: (count: number) => void;
   onFilters: (filters: IFilter[]) => void;
   /** Undefined when that table is not in the sidebar. */
   opener: (schema: string, table: string) => ((filters: IFilter[]) => void) | undefined;
 }
 
-export function TableTab({ connectionId, relation, initialFilters, active, writable, onUnsaved, onFilters, opener }: IProps) {
+export function TableTab(props: IProps) {
+  const { connectionId, relation, initialFilters, active, writable, imported, onUnsaved, onFilters, opener } = props;
   const { schema, name: table, kind } = relation;
   const [structure, setStructure] = useState<IStructure | null>(null);
   const [page, setPage] = useState<IPage | null>(null);
@@ -125,6 +130,15 @@ export function TableTab({ connectionId, relation, initialFilters, active, writa
   useEffect(() => {
     void reload();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!imported) return;
+    setCount(null);
+    const text = `Import แล้ว ${imported.rows.toLocaleString()} rows`;
+    // A reload would drop the pending edits.
+    setNotice(editCount ? `${text} กด Refresh เพื่อดู` : text);
+    if (!editCount) void reload();
+  }, [imported]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const primaryKey = structure?.primaryKey ?? [];
   const editable = writable && kind === 'table' && primaryKey.length > 0 && !busy;
@@ -398,6 +412,11 @@ export function TableTab({ connectionId, relation, initialFilters, active, writa
           <IconChevronRight size={15} />
         </button>
         <ExportButtons onExport={(f) => void exportAs(f)} />
+        {kind === 'table' && writable && (
+          <button onClick={props.onImport}>
+            <IconUpload size={14} /> Import CSV
+          </button>
+        )}
         <span className="muted grow" aria-live="polite">
           {notice}
         </span>

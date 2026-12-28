@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';
 import ssh2, { type ParsedKey } from 'ssh2';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { CsvFiles, inspectCsv } from '../src/main/csv';
 import { Database, toError } from '../src/main/db';
-import type { IConnection, ITableQuery } from '../src/shared/types';
+import type { IConnection, ICsvImport, ITableQuery } from '../src/shared/types';
 
 const base: IConnection = {
   id: 'dev',
@@ -183,6 +184,107 @@ test('streams a whole table to a file', async () => {
   expect([rows.length, rows[24999].id]).toEqual([25000, 25000]);
   await expect(db.exportTable('dev', q('missing'), 'csv', `${path}2`)).rejects.toThrow('missing');
   expect(existsSync(`${path}2`) || existsSync(`${path}2.partial`)).toBe(false);
+});
+
+const csvFile = (content: string | Buffer) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'pgc-')), 'in.csv');
+  writeFileSync(path, content);
+  return path;
+};
+const files = new CsvFiles();
+const chosen = async (path: string) => files.get((await files.open(path)).id);
+const into = (table: string, columns: (string | null)[], more: Partial<ICsvImport> = {}): ICsvImport => ({
+  schema: 'app', table, columns, encoding: 'utf-8', delimiter: ',', header: true, emptyAsNull: true, ...more,
+});
+const count = async (table: string) => (await ok(`select count(*) from app.${table}`)).results[0].rows[0][0];
+
+test('imports back exactly what it exported', async () => {
+  await ok('create table app.copy (like app.users including all)');
+  await ok(`insert into app.users (id, name, doc) values (4, '', '"\\\\N"'), (5, E'tab\\tline\\r\\nback\\\\slash "q", ก็', null)`);
+  const path = csvFile('');
+  await db.exportTable('dev', q('users'), 'csv', path);
+  const { sample, ...info } = await inspectCsv(path);
+  expect(info).toEqual({ name: 'in.csv', encoding: 'utf-8', delimiter: ',', rows: 6, problem: null });
+  const columns = sample[0].map((name) => (name === 'gen' ? null : name));
+  expect(await db.importCsv('dev', await chosen(path), into('copy', columns))).toBe(5);
+  expect((await ok('select u::text from app.users u except all select c::text from app.copy c')).results[0].rows).toEqual([]);
+});
+
+test('an import adds every row or none, and names the row at fault', async () => {
+  const run = async (text: string, columns: (string | null)[] = ['id', 'name', 'ok'], more?: Partial<ICsvImport>) =>
+    db.importCsv('dev', await chosen(csvFile(text)), into('users', columns, more));
+  await expect(run('id,name,ok\n10,a,true\n11,b,maybe\n')).rejects.toThrow(/แถวที่ 3 ในไฟล์, column ok: "maybe"/);
+  await expect(run('10,a,true\n2,b,true\n', undefined, { header: false })).rejects.toThrow(/แถวที่ 2 ในไฟล์\n.*duplicate key/);
+  await expect(run('id,name,ok\n10,a,true\n11,b\n')).rejects.toThrow('แถวที่ 3 ในไฟล์มี 2 ช่อง');
+  await expect(db.importCsv('dev', { path: '/nope.csv', version: '' }, into('users', ['id']))).rejects.toThrow('ENOENT');
+  await expect(db.importCsv('prod', await chosen(csvFile('id\n10')), into('users', ['id']))).rejects.toThrow('read-only');
+  expect(await count('users')).toBe('3');
+  // The connection is still good, and a skipped column stays out.
+  expect(await run('id,junk,name\n10,zzz,\n', ['id', null, 'name'], { emptyAsNull: false })).toBe(1);
+  expect((await ok('select name from app.users where id = 10')).results[0].rows).toEqual([['']]);
+});
+
+test('reads Thai from Excel, and reports a broken file before writing', async () => {
+  const thai = Buffer.concat([Buffer.from('id;name\r\n10;'), Buffer.from([0xca, 0xc7, 0xd1, 0xca, 0xb4, 0xd5]), Buffer.from('\r\n')]);
+  const path = csvFile(thai);
+  const { encoding, delimiter, sample } = await inspectCsv(path);
+  expect([encoding, delimiter, sample[1]]).toEqual(['windows-874', ';', ['10', 'สวัสดี']]);
+  await db.importCsv('dev', await chosen(path), into('users', ['id', 'name'], { encoding, delimiter }));
+  expect((await ok('select name from app.users where id = 10')).results[0].rows).toEqual([['สวัสดี']]);
+  const utf16 = await inspectCsv(csvFile(Buffer.from('\ufeffid\tname\n1\tก\n', 'utf16le')));
+  expect([utf16.encoding, utf16.delimiter, utf16.sample]).toEqual(['utf-16le', '\t', [['id', 'name'], ['1', 'ก']]]);
+  expect((await inspectCsv(csvFile('\ufeffid\n1\n'))).sample).toEqual([['id'], ['1']]);
+  expect((await inspectCsv(csvFile('a,b\n1\n'))).problem).toContain('แถวที่ 2');
+  expect((await inspectCsv(csvFile(''))).problem).toContain('ว่าง');
+});
+
+test('a large import can be cancelled, and survives a lost connection', async () => {
+  await ok('create table app.big (id int, t text)');
+  const path = await chosen(csvFile(`id,t\n${Array.from({ length: 300_000 }, (_, i) => `${i},${'x'.repeat(60)}`).join('\n')}\n`));
+  const spec = into('big', ['id', 't']);
+  const underway = async () => {
+    while (!db.importProgress()) await pause(1);
+  };
+  const cancelled = expect(db.importCsv('dev', path, spec)).rejects.toThrow('ยกเลิกแล้ว');
+  await underway();
+  db.cancelImport();
+  await cancelled;
+  const dropped = expect(db.importCsv('dev', path, spec)).rejects.toThrow();
+  await underway();
+  await ok("select pg_terminate_backend(pid) from pg_stat_activity where query like 'COPY %' and pid <> pg_backend_pid()", 'killer');
+  await dropped;
+  expect(await count('big')).toBe('0');
+  expect(await db.importCsv('dev', path, spec)).toBe(300_000);
+  expect([await count('big'), db.importProgress(), await db.openTransactions('dev')]).toEqual(['300000', 300_000, 0]);
+});
+
+test('refuses a file that changed after it was shown', async () => {
+  const path = csvFile('id,name\n10,a\n');
+  const file = await chosen(path);
+  writeFileSync(path, 'name,id\nb,11\n');
+  await expect(db.importCsv('dev', file, into('users', ['id', 'name']))).rejects.toThrow('ไฟล์ถูกแก้');
+  expect(await count('users')).toBe('3');
+  expect(await db.importCsv('dev', await chosen(path), into('users', ['name', 'id']))).toBe(1);
+  // UTF-8 with one broken byte must not pass as Windows-874.
+  await expect(inspectCsv(csvFile(Buffer.concat([Buffer.from('id,name\n10,กขค'), Buffer.from([0xff, 10])])))).rejects.toThrow('อ่านตัวหนังสือ');
+});
+
+test('a slow trigger can be cancelled, and its error names the row in the file', async () => {
+  await ok(`create table app.slow (id int generated by default as identity, t text);
+    create function app.check_row() returns trigger language plpgsql as $$
+      begin if new.t = 'bad' then raise 'refused'; end if; perform pg_sleep(new.t::float8); return new; end $$;
+    create trigger t before insert on app.slow for each row execute function app.check_row()`);
+  expect((await db.structure('dev', 'app', 'slow')).columns[0].default).toBe('GENERATED BY DEFAULT AS IDENTITY');
+  // Blank lines count, as they do in a spreadsheet.
+  const bad = await chosen(csvFile('\nid,t\n1,0\n\n\n2,bad\n'));
+  await expect(db.importCsv('dev', bad, into('slow', ['id', 't']))).rejects.toThrow(/แถวที่ 6 ในไฟล์\n.*refused/);
+  const work = expect(db.importCsv('dev', await chosen(csvFile('id,t\n1,30\n')), into('slow', ['id', 't']))).rejects.toThrow(/^ยกเลิกแล้ว$/);
+  await pause(200);
+  const start = Date.now();
+  db.cancelImport();
+  await work;
+  expect(Date.now() - start).toBeLessThan(2000);
+  expect([await count('slow'), await db.openTransactions('dev')]).toEqual(['0', 0]);
 });
 
 test('explains connection failures', async () => {

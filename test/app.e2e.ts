@@ -1,5 +1,5 @@
 // Drives the built app against the throwaway server from `npm run test:db`.
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
@@ -34,7 +34,10 @@ const answer = (response: number) =>
   app.evaluate(({ dialog }, r) => {
     dialog.showMessageBox = (async () => ({ response: r, checkboxChecked: false })) as never;
   }, response);
-const shot = async (name: string) => void (shots && (await page.screenshot({ path: join(shots, `${name}.png`) })));
+const shot = async (name: string) => {
+  // "disabled" finishes the opening animations, which would leave a half-faded picture.
+  if (shots) await page.screenshot({ path: join(shots, `${name}.png`), animations: 'disabled' });
+};
 const button = (name: string | RegExp, exact = true) => page.getByRole('button', { name, exact }).locator('visible=true');
 const cell = (text: string) => page.getByRole('gridcell', { name: text, exact: true }).locator('visible=true');
 const one = async (sql: string) => (await db.query({ text: sql, rowMode: 'array' })).rows[0]?.[0];
@@ -425,6 +428,66 @@ test('follows a foreign key and filters by a value', async () => {
   await page.waitForFunction(() => document.querySelectorAll('section:not([hidden]) .tr').length === 1);
   await button('ลบ filter').click();
   await cell('first').waitFor();
+});
+
+test('imports a CSV file from the sidebar and from the tab', async () => {
+  await db.query('create table shop.guests (id serial primary key, full_name text not null, visits int, note text)');
+  const offer = async (name: string, content: string) => {
+    const path = join(data, name);
+    writeFileSync(path, content);
+    await app.evaluate(({ dialog }, p) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [p] })) as never;
+    }, path);
+  };
+  await menu('refresh');
+  await relation('guests').waitFor();
+  await offer('guests.csv', 'Full Name,visits,extra\nสมชาย,3,x\n"Ann, B",,y\n');
+  await choose('Import CSV…');
+  await relation('guests').click({ button: 'right' });
+  const form = page.getByRole('dialog');
+  await form.getByText('มี 2 rows').waitFor();
+  const target = (name: string) => form.getByLabel(`Column ของ ${name}`);
+  expect(await Promise.all(['Full Name', 'visits', 'extra'].map((n) => target(n).inputValue()))).toEqual(['full_name', 'visits', '']);
+  // The same column twice is refused before anything runs.
+  await target('extra').selectOption('visits');
+  await form.getByText('Column visits ถูกเลือกซ้ำ').waitFor();
+  expect(await button('Import 2 rows').isDisabled()).toBe(true);
+  await target('extra').selectOption('note');
+  await shot('import');
+  await button('Import 2 rows').click();
+  await page.getByText('Import แล้ว 2 rows').waitFor();
+  await cell('Ann, B').waitFor();
+  expect((await db.query('select id, full_name, visits, note from shop.guests order by id')).rows).toEqual([
+    { id: 1, full_name: 'สมชาย', visits: 3, note: 'x' }, { id: 2, full_name: 'Ann, B', visits: null, note: 'y' },
+  ]);
+  // A bad value keeps the dialog open with the reason, and nothing is saved.
+  await offer('bad.csv', 'id;full_name;visits\n7;ok;1\n8;bad;many\n');
+  await button('Import CSV').click();
+  await form.getByText(/^id จะใช้เลขจากไฟล์/).waitFor();
+  await button('Import 2 rows').click();
+  await form.getByText(/แถวที่ 3 ในไฟล์, column visits: "many"/).waitFor();
+  await shot('import-error');
+  // Fixing the file is not enough: it must be read again, as the mapping may no longer fit.
+  writeFileSync(join(data, 'bad.csv'), 'id;visits;full_name\n7;1;ok\n8;2;fixed\n');
+  await button('Import 2 rows').click();
+  await form.getByText('ไฟล์ถูกแก้หลังจากเปิดหน้าต่างนี้').waitFor();
+  expect(await one('select count(*) from shop.guests')).toBe('2');
+  await button('อ่านไฟล์ใหม่').click();
+  await target('visits').waitFor();
+  await expect.poll(() => form.getByRole('row').nth(2).textContent()).toContain('1 · 2');
+  await button('Import 2 rows').click();
+  await cell('fixed').waitFor();
+  await form.waitFor({ state: 'detached' });
+  // Closing the dialog stops the import and says so.
+  await db.query(`create function shop.wait() returns trigger language plpgsql as 'begin perform pg_sleep(20); return new; end';
+    create trigger t before insert on shop.guests for each row execute function shop.wait()`);
+  await offer('slow.csv', 'full_name\nlate\n');
+  await button('Import CSV').click();
+  await button('Import 1 rows').click();
+  await button('Cancel').waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByText('Import CSV เข้า guests: ยกเลิกแล้ว').waitFor();
+  expect(await one('select count(*) from shop.guests')).toBe('4');
 });
 
 test('formats and explains SQL', async () => {
