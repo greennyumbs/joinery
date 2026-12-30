@@ -1,8 +1,9 @@
 import { IconCode, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { relation as sqlName } from '../../shared/sql';
-import type { IAppState, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
+import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
 import { api, messageOf } from './api';
+import { BackupDialog, RestoreDialog } from './BackupDialogs';
 import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
 import { ImportDialog } from './ImportDialog';
 import { QueryTab } from './QueryTab';
@@ -27,6 +28,8 @@ interface IPendingImport {
 type TDialog =
   | { kind: 'connection'; connection: IConnection; isNew: boolean }
   | { kind: 'group'; group: IGroup | null }
+  | { kind: 'backup'; connection: IConnection }
+  | { kind: 'restore'; connection: IConnection; file: IBackup }
   | { kind: 'theme' }
   | { kind: 'open' };
 
@@ -52,6 +55,8 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
   const [csv, setCsv] = useState<IPendingImport | null>(null);
   /** The last import, for the tab that shows its table. */
   const [imported, setImported] = useState<{ tabId: string; rows: number } | null>(null);
+  /** Goes up when a restore replaced the tables, so that their tabs start over. */
+  const [restores, setRestores] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   /** Current text of the SQL tabs; a ref, so typing does not render the whole app. */
   const drafts = useRef<Record<string, string>>({});
@@ -189,6 +194,26 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
       null,
       { label: 'Copy ชื่อ', run: () => void api.copyText(r.name) },
     ]);
+  const chooseBackup = async (connection: IConnection) => {
+    setError(null);
+    try {
+      const file = await api.openBackup();
+      if (file) setDialog((open) => open ?? { kind: 'restore', connection, file });
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  };
+  const connectionMenu = (c: IConnection) => {
+    const s = sessions[c.id];
+    const isOpen = s?.status === 'open';
+    void popup([
+      isOpen ? { label: 'Disconnect', run: () => void disconnect(c.id) } : { label: 'Connect', disabled: !!s, run: () => void open(c.id) },
+      { label: 'Edit…', run: () => setDialog({ kind: 'connection', connection: c, isNew: false }) },
+      null,
+      { label: 'Backup database…', disabled: !isOpen, run: () => setDialog({ kind: 'backup', connection: c }) },
+      { label: 'Restore database…', disabled: !isOpen || !s.writable, run: () => void chooseBackup(c) },
+    ]);
+  };
   const closeTab = async (tab: TTab) => {
     if (!(await confirmDiscard([tab.id]))) return;
     const at = myTabs.indexOf(tab);
@@ -211,6 +236,12 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
 
   useMenu(true, {
     'new-connection': addConnection,
+    backup: () => connection && session?.status === 'open' && setDialog({ kind: 'backup', connection }),
+    restore: () => {
+      if (!connection || session?.status !== 'open') return;
+      if (session.writable) void chooseBackup(connection);
+      else setError('Connection นี้เป็น read-only กดปุ่ม Read-only ด้านบนเพื่อปลดล็อกก่อน');
+    },
     'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
     'close-tab': () => activeTab && void closeTab(activeTab),
@@ -271,6 +302,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
         onEditGroup={(group) => setDialog({ kind: 'group', group })}
         onOpenRelation={openRelation}
         onRelationMenu={relationMenu}
+        onConnectionMenu={connectionMenu}
       />
       <main>
         {myTabs.length > 0 && (
@@ -329,7 +361,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             />
           );
           return (
-            <TabBoundary key={t.id} active={shared.active}>
+            <TabBoundary key={'relation' in t ? `${t.id}:${restores[t.connectionId] ?? 0}` : t.id} active={shared.active}>
               {body}
             </TabBoundary>
           );
@@ -377,6 +409,23 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
         />
       )}
       {dialog?.kind === 'group' && <GroupForm group={dialog.group} onDone={done} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'backup' && <BackupDialog connection={dialog.connection} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'restore' && (
+        <RestoreDialog
+          {...dialog}
+          confirmDiscard={() => confirmDiscard(tabs.filter((t) => t.connectionId === dialog.connection.id).map((t) => t.id))}
+          onDone={(next, created) => {
+            const { id } = dialog.connection;
+            const known = new Set(state.connections.map((c) => c.id));
+            done(next);
+            const added = next.connections.find((c) => !known.has(c.id));
+            if (created && added) return void open(added.id);
+            setRestores((r) => ({ ...r, [id]: (r[id] ?? 0) + 1 }));
+            api.listRelations(id).then((relations) => patchSession(id, { relations }), (e) => setError(messageOf(e)));
+          }}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog?.kind === 'theme' && <ThemePicker state={state} onChange={setState} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'open' && session && (
         <QuickOpen

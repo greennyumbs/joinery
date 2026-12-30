@@ -120,6 +120,13 @@ interface ISession {
   editors: Map<string, Promise<IEditor>>;
 }
 
+/** Where a program of its own can reach the same database. */
+export interface ITarget {
+  connection: IConnection;
+  config: pg.ClientConfig;
+  pool: pg.Pool;
+}
+
 export interface IDatabaseDeps {
   connection(id: string): IConnection;
   secrets(id: string): ISecrets;
@@ -157,6 +164,11 @@ export class Database {
   async connect(id: string): Promise<ISessionInfo> {
     const { version } = await this.session(id);
     return { writable: this.isWritable(id), version };
+  }
+
+  async target(id: string): Promise<ITarget> {
+    const { config, pool } = await this.session(id);
+    return { connection: this.deps.connection(id), config, pool };
   }
 
   async disconnect(id: string): Promise<void> {
@@ -526,7 +538,7 @@ export class Database {
     }
   }
 
-  private assertWritable(id: string) {
+  assertWritable(id: string) {
     if (!this.isWritable(id)) throw new Error('Connection นี้เป็น read-only อยู่');
   }
 

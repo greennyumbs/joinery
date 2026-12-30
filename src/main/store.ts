@@ -98,9 +98,9 @@ export class Store {
     });
   }
 
-  duplicateConnection(id: string): IAppState {
+  duplicateConnection(id: string, changes: Partial<IConnection> = {}): IAppState {
     const source = this.connection(id);
-    const copy = { ...source, id: randomUUID(), name: `${source.name} copy` };
+    const copy = { ...source, id: randomUUID(), name: `${source.name} copy`, ...changes };
     const connections = [...this.data.connections];
     connections.splice(connections.indexOf(source) + 1, 0, copy);
     return this.save({

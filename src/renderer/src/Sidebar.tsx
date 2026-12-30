@@ -34,6 +34,7 @@ interface IProps {
   onEditGroup: (group: IGroup | null) => void;
   onOpenRelation: (relation: IRelation) => void;
   onRelationMenu: (relation: IRelation) => void;
+  onConnectionMenu: (connection: IConnection) => void;
 }
 
 const DRAG = 'application/x-connection';
@@ -69,6 +70,7 @@ export function Sidebar(props: IProps) {
         key={c.id}
         className={`row nested ${current === c.id ? 'selected' : ''} ${over === c.id ? 'over' : ''}`}
         draggable
+        onContextMenu={() => props.onConnectionMenu(c)}
         onDragStart={(e) => e.dataTransfer.setData(DRAG, c.id)}
         {...dropZone(c.id, c.groupId, c.id)}
       >

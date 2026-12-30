@@ -3,16 +3,17 @@ import { Component, useEffect, useRef, type ReactNode } from 'react';
 import type { TMenuAction } from '../../shared/types';
 import { api } from './api';
 
-export function Modal(props: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
+/** While `busy` it cannot be closed, so the outcome is always seen. */
+export function Modal(props: { title: string; wide?: boolean; busy?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();
   }, []);
   return (
-    <dialog ref={ref} className={props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose}>
+    <dialog ref={ref} className={props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose} {...{ closedby: props.busy ? 'none' : 'closerequest' }}>
       <header>
         <h2>{props.title}</h2>
-        <button className="icon" aria-label="ปิด" onClick={() => ref.current?.close()}>
+        <button className="icon" aria-label="ปิด" disabled={props.busy} onClick={() => ref.current?.close()}>
           <IconX size={16} />
         </button>
       </header>

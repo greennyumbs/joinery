@@ -12,12 +12,12 @@ Needs PostgreSQL 12 or later.
 | `npm run dist` | Build `dist/<version>/mac-arm64/Joinery.app` and a `.dmg` |
 | `npm run typecheck` | Check types |
 | `npm run test:db` | Start the throwaway Postgres the tests need (port 55432) |
-| `npm test` | Unit and database tests |
+| `npm test` | Unit and database tests (needs `libpq`) |
 | `npm run test:e2e` | Build, then drive the real app |
 
 ## Layout
 
-- `src/main` holds connections, passwords and files. `db.ts` runs every query, `store.ts` saves state, `tunnel.ts` does SSH.
+- `src/main` holds connections, passwords and files. `db.ts` runs every query, `store.ts` saves state, `tunnel.ts` does SSH, `backup.ts` drives `pg_dump` and `pg_restore`.
 - `src/preload` exposes one `invoke` call; the UI cannot read a saved password.
 - `src/renderer` is the React UI. `styles.css` derives every colour from a theme's mode and accent. On its own it is the Classic UI; `glass.css` restyles it into the default Glass UI.
 - `src/shared` is pure code used by both sides: SQL building, statement splitting, CSV, export, URL parsing.
@@ -27,6 +27,9 @@ Needs PostgreSQL 12 or later.
 - Values are Postgres' own text, so `bigint`, `numeric` and `timestamptz` are never rounded.
 - Edits need a primary key. A commit is one transaction, and fails if a row changed since it was loaded.
 - CSV import runs as one `COPY` in one transaction, so it adds every row or none. It only adds rows; it never updates existing ones. An empty cell is NULL and `""` is an empty string, which is also how export writes them. A file that is not UTF-8 or UTF-16 is read as Windows-874, which Excel uses on a Thai Windows.
+- Backup and restore need PostgreSQL's own tools: `brew install libpq`. The newest version found is used; it must be at least as new as the server.
+- A backup is one `pg_dump` custom-format file of the whole database, which `pg_restore` and other clients can read too.
+- A restore runs in one transaction. Replacing a database drops and recreates what the file holds and leaves everything else; it fails, changing nothing, if a newer object depends on something it must drop, or if a partition, or the parent of an inherited table, is not in the file. Restoring into a new database touches nothing that exists. Settings and grants of the database itself, and subscriptions, are never in a backup. A publication made after the backup loses the tables that a restore replaces.
 - `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
 - Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
 - Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.

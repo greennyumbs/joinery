@@ -3,6 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, type
 import { needsReconnect } from '../shared/connection';
 import { exporter } from '../shared/export';
 import type { IApi, TExportFormat, TMenuAction, TMenuEntry } from '../shared/types';
+import { Backups } from './backup';
 import { CsvFiles } from './csv';
 import { Database, toError, writeFileSafely } from './db';
 import { Store } from './store';
@@ -27,7 +28,7 @@ async function confirm(message: string, detail: string, action: string): Promise
   return response === 0;
 }
 
-async function askSavePath(name: string, format: TExportFormat): Promise<string | null> {
+async function askSavePath(name: string, format: TExportFormat | 'dump'): Promise<string | null> {
   const { filePath } = await dialog.showSaveDialog(win!, { defaultPath: `${name.replace(/[/\\:]/g, '_')}.${format}` });
   return filePath || null;
 }
@@ -43,7 +44,7 @@ function showMenu(entries: TMenuEntry[]): Promise<number | null> {
   });
 }
 
-function createApi(store: Store, db: Database): IApi {
+function createApi(store: Store, db: Database, backups: Backups): IApi {
   const csv = new CsvFiles();
   return {
     getState: async () => store.state(),
@@ -134,6 +135,33 @@ function createApi(store: Store, db: Database): IApi {
     importProgress: async () => db.importProgress(),
     cancelImport: async () => db.cancelImport(),
 
+    backup: async (id) => {
+      const { database, user } = store.connection(id);
+      // Local time, sortable, and without the colons that file names cannot hold.
+      const at = new Date().toLocaleString('sv').replace(' ', '-').replaceAll(':', '').slice(0, -2);
+      const path = await askSavePath(`${database || user}-${at}`, 'dump');
+      if (path) await backups.backup(id, path);
+      return path;
+    },
+    openBackup: async () => {
+      const { filePaths } = await dialog.showOpenDialog(win!, { properties: ['openFile'] });
+      return filePaths[0] ? backups.open(filePaths[0]) : null;
+    },
+    restore: async (id, file, options) => {
+      const { name, database, user, env } = store.connection(id);
+      if (options.database === null) {
+        const detail =
+          `ทุก table ที่มีในไฟล์ backup จะถูกลบแล้วสร้างใหม่ ข้อมูลที่เพิ่มหรือแก้หลังวันที่ backup จะหายและกู้คืนไม่ได้\n\n` +
+          `ถ้ายังไม่แน่ใจ ให้ backup ของปัจจุบันไว้ก่อน${env === 'production' ? '\n\nนี่คือ PRODUCTION' : ''}`;
+        if (!(await confirm(`เขียนทับ "${database || user}" ของ "${name}"?`, detail, 'เขียนทับ'))) return null;
+      }
+      await backups.restore(id, file, options);
+      if (options.database === null) return store.state();
+      return store.duplicateConnection(id, { name: `${name} (${options.database})`, database: options.database });
+    },
+    backupProgress: async () => backups.progress(),
+    cancelBackup: async () => backups.cancel(),
+
     pickFile: async () => {
       const options = { properties: ['openFile' as const, 'showHiddenFiles' as const], defaultPath: join(app.getPath('home'), '.ssh') };
       return (await dialog.showOpenDialog(win!, options)).filePaths[0] ?? null;
@@ -149,7 +177,7 @@ function createApi(store: Store, db: Database): IApi {
 }
 
 function buildMenu() {
-  const item = (label: string, accelerator: string, action: TMenuAction): MenuItemConstructorOptions => ({
+  const item = (label: string, accelerator: string | undefined, action: TMenuAction): MenuItemConstructorOptions => ({
     label,
     accelerator,
     click: () => win?.webContents.send('menu', action),
@@ -166,6 +194,9 @@ function buildMenu() {
           { type: 'separator' },
           item('Commit Changes', 'CmdOrCtrl+S', 'commit'),
           item('Refresh', 'CmdOrCtrl+R', 'refresh'),
+          { type: 'separator' },
+          item('Backup Database…', undefined, 'backup'),
+          item('Restore Database…', undefined, 'restore'),
           { type: 'separator' },
           item('Close Tab', 'CmdOrCtrl+W', 'close-tab'),
         ],
@@ -186,7 +217,7 @@ function buildMenu() {
   );
 }
 
-function createWindow() {
+function createWindow(backups: Backups) {
   unsaved = 0;
   const window = new BrowserWindow({
     width: 1280,
@@ -204,10 +235,16 @@ function createWindow() {
   win = window;
   let closing = false;
   window.on('close', (event) => {
-    if (closing || !unsaved) return;
+    if (closing || !(unsaved || backups.isRunning())) return;
     event.preventDefault();
-    void confirm('ปิดโดยไม่บันทึก?', `มี ${unsaved} รายการที่ยังไม่ commit (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`, 'ปิดและทิ้งการแก้').then((ok) => {
+    const reasons = [
+      ...(backups.isRunning() ? ['Backup หรือ restore ยังไม่จบ และจะถูกยกเลิก'] : []),
+      ...(unsaved ? [`มี ${unsaved} รายการที่ยังไม่ commit (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`] : []),
+    ];
+    void confirm('ปิดโดยไม่บันทึก?', reasons.join('\n'), 'ปิดและทิ้ง').then(async (ok) => {
       if (!ok) return;
+      // Removes the half-made file or database, unless the server no longer answers.
+      await Promise.race([backups.stop(), new Promise((resolve) => setTimeout(resolve, 20_000))]);
       closing = true;
       window.close();
     });
@@ -254,7 +291,8 @@ void app.whenReady().then(() => {
       return ok;
     },
   });
-  const api = createApi(store, db) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const backups = new Backups(db);
+  const api = createApi(store, db, backups) as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   // Errors travel as data: Electron would otherwise keep only the message.
   ipcMain.handle('api', async (event, method: string, args: unknown[]) => {
     if (event.senderFrame !== win?.webContents.mainFrame || !Object.hasOwn(api, method)) {
@@ -268,9 +306,9 @@ void app.whenReady().then(() => {
   });
   app.on('will-quit', store.flush);
   buildMenu();
-  createWindow();
+  createWindow(backups);
   app.on('activate', () => {
-    if (!win) createWindow();
+    if (!win) createWindow(backups);
   });
   app.on('second-instance', () => win?.focus());
 });

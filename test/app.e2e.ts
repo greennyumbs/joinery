@@ -490,6 +490,54 @@ test('imports a CSV file from the sidebar and from the tab', async () => {
   expect(await one('select count(*) from shop.guests')).toBe('4');
 });
 
+test('backs up from the menu and restores from the sidebar', async () => {
+  const path = join(data, 'shop.dump');
+  await app.evaluate(({ dialog }, p) => {
+    dialog.showSaveDialog = (async () => ({ canceled: false, filePath: p })) as never;
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [p] })) as never;
+  }, path);
+  const form = page.getByRole('dialog');
+  await db.query("create table shop.fruit (id int primary key, note text); insert into shop.fruit values (1, 'mango')");
+  await menu('refresh');
+  await menu('backup');
+  await form.getByText(`บันทึกแล้ว: ${path}`).waitFor();
+  await shot('backup');
+  await button('Close').click();
+
+  await relation('fruit').click();
+  await cell('mango').waitFor();
+  await db.query("update shop.fruit set note = 'oops'; create table shop.later (id int)");
+  await choose('Restore database…');
+  await button('dev').click({ button: 'right' });
+  await form.getByText(/^Database pgc_e2e มี \d+ tables/).waitFor();
+  expect(await form.getByLabel('ชื่อ database ใหม่').inputValue()).toBe('pgc_e2e_restore');
+  await shot('restore');
+  await form.getByLabel(/^เขียนทับ/).check();
+  await shot('restore-replace');
+  // Refusing the warning leaves everything as it was.
+  await answer(1);
+  await button('เขียนทับ…').click();
+  await button('เขียนทับ…').and(page.locator(':enabled')).waitFor();
+  expect(await one('select count(*) from shop.fruit where note = $$oops$$')).toBe('1');
+  await answer(0);
+  await button('เขียนทับ…').click();
+  await form.waitFor({ state: 'detached' });
+  await cell('mango').waitFor();
+  await relation('later').waitFor();
+  expect(await one('select count(*) from shop.fruit where note = $$oops$$')).toBe('0');
+
+  await db.query('drop database if exists pgc_e2e_new with (force)');
+  await choose('Restore database…');
+  await button('dev').click({ button: 'right' });
+  await form.getByLabel('ชื่อ database ใหม่').fill('pgc_e2e_new');
+  await button('Restore').click();
+  await form.waitFor({ state: 'detached' });
+  await button('dev (pgc_e2e_new)').waitFor();
+  await relation('fruit').click();
+  await cell('mango').waitFor();
+  await button('dev').click();
+});
+
 test('formats and explains SQL', async () => {
   await choose('SELECT ใน SQL tab');
   await relation('notes').click({ button: 'right' });
@@ -574,6 +622,35 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   await cell('demo_3').click();
   await shot('table-dark');
   expect(problems).toEqual([]);
+});
+
+test('quitting during a restore removes the unfinished database', async () => {
+  await db.query('drop database if exists pgc_e2e_quit with (force)');
+  // Refreshing the view takes long only in the copy.
+  await db.query(`create table shop.nap (s int); insert into shop.nap values (0);
+    create materialized view shop.slow as select pg_sleep(s)::text from shop.nap; update shop.nap set s = 30`);
+  const path = join(data, 'slow.dump');
+  await app.evaluate(({ dialog }, p) => {
+    dialog.showSaveDialog = (async () => ({ canceled: false, filePath: p })) as never;
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [p] })) as never;
+  }, path);
+  await menu('backup');
+  await page.getByRole('dialog').getByText(`บันทึกแล้ว: ${path}`).waitFor();
+  await button('Close').click();
+  await db.query('drop table shop.nap cascade');
+  await menu('restore');
+  await page.getByRole('dialog').getByLabel('ชื่อ database ใหม่').fill('pgc_e2e_quit');
+  await button('Restore').click();
+  const running = `select count(*) from pg_stat_activity where datname = 'pgc_e2e_quit' and wait_event = 'PgSleep'`;
+  while ((await one(running)) === '0') await new Promise((r) => setTimeout(r, 50));
+  await answer(1);
+  await app.evaluate(({ app: a }) => a.quit());
+  expect(await one(running)).toBe('1');
+  await answer(0);
+  const gone = app.waitForEvent('close');
+  await app.evaluate(({ app: a }) => a.quit());
+  await gone;
+  expect(await one(`select count(*) from pg_database where datname = 'pgc_e2e_quit'`)).toBe('0');
 });
 
 test('the renamed app still opens the data folder of PG Client', async () => {

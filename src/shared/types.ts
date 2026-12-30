@@ -220,6 +220,23 @@ export interface ICsv {
   problem: string | null;
 }
 
+/** A chosen backup file. */
+export interface IBackup {
+  id: string;
+  name: string;
+  database: string;
+  createdAt: string;
+  serverVersion: string;
+  tables: number;
+}
+
+export interface IRestore {
+  /** Name of a database to create, or null to replace what this one has. */
+  database: string | null;
+  /** Restore owners and grants too. */
+  owners: boolean;
+}
+
 export interface ICsvImport {
   schema: string;
   table: string;
@@ -282,6 +299,16 @@ export interface IApi {
   importProgress(): Promise<number>;
   cancelImport(): Promise<void>;
 
+  /** Asks where, then backs up the whole database. Resolves to the path, or null when the user cancels. */
+  backup(id: string): Promise<string | null>;
+  /** Asks for a backup file, which restore then uses by its id. */
+  openBackup(): Promise<IBackup | null>;
+  /** All or nothing. A new database gets its own connection. Resolves to null when the user cancels. */
+  restore(id: string, file: string, options: IRestore): Promise<IAppState | null>;
+  /** The table being copied by the running backup or restore. */
+  backupProgress(): Promise<string>;
+  cancelBackup(): Promise<void>;
+
   pickFile(): Promise<string | null>;
   /** A native menu at the pointer. Resolves to the index of the chosen entry. */
   showMenu(entries: TMenuEntry[]): Promise<number | null>;
@@ -291,4 +318,4 @@ export interface IApi {
   setUnsaved(count: number): Promise<void>;
 }
 
-export type TMenuAction = 'new-query' | 'close-tab' | 'quick-open' | 'refresh' | 'commit' | 'new-connection';
+export type TMenuAction = 'new-query' | 'close-tab' | 'quick-open' | 'refresh' | 'commit' | 'new-connection' | 'backup' | 'restore';

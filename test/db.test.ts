@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { generateKeyPairSync } from 'node:crypto';
 import ssh2, { type ParsedKey } from 'ssh2';
 import { afterAll, beforeAll, beforeEach, expect, test } from 'vitest';
+import { Backups } from '../src/main/backup';
 import { CsvFiles, inspectCsv } from '../src/main/csv';
 import { Database, toError } from '../src/main/db';
 import type { IConnection, ICsvImport, ITableQuery } from '../src/shared/types';
@@ -64,6 +65,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await db.disconnect('dev');
   await db.disconnect('prod');
+  for (const id of ['bk', 'bkNew', 'bk_new']) await db.disconnect(id);
 });
 
 test('browses with exact values, filters, sort and paging', async () => {
@@ -287,6 +289,228 @@ test('a slow trigger can be cancelled, and its error names the row in the file',
   expect([await count('slow'), await db.openTransactions('dev')]).toEqual(['0', 0]);
 });
 
+test('backs up a database, then replaces it or restores beside it', async () => {
+  await ok('drop database if exists bk with (force)', 'admin');
+  await ok('drop database if exists bk_new with (force)', 'admin');
+  await ok('create database bk', 'admin');
+  connections.bk = { ...base, id: 'bk', database: 'bk' };
+  connections.bkNew = { ...base, id: 'bkNew', database: 'bk_new' };
+  const bk = (text: string, id = 'bk') => ok(text, `tab-${id}`, id);
+  const names = async (id = 'bk') => (await bk('select id, name, m from app."We""ird ตาราง" order by id', id)).results[0].rows;
+  await bk(`create extension hstore; create schema app; create type app.mood as enum ('sad');
+    create table app."We""ird ตาราง" (id serial primary key, name text, m app.mood, h hstore);
+    insert into app."We""ird ตาราง" (name, m) values ('สมชาย', 'sad'), (E'SET lock_timeout = 0;\\n\\\\.', null);
+    create table app.child (parent int references app."We""ird ตาราง"); insert into app.child values (1);
+    create view app.v as select * from app.child; select lo_from_bytea(0, 'x');
+    alter table app.child owner to pg_monitor; grant select on app.child to pg_read_all_stats`);
+  const original = [['1', 'สมชาย', 'sad'], ['2', 'SET lock_timeout = 0;\n\\.', null]];
+  const backups = new Backups(db);
+  const path = join(mkdtempSync(join(tmpdir(), 'pgc-')), 'bk.dump');
+  await backups.backup('bk', path);
+  const file = await backups.open(path);
+  expect(file).toMatchObject({ name: 'bk.dump', database: 'bk', tables: 2, serverVersion: expect.stringMatching(/^17/) });
+  expect(existsSync(`${path}.partial`)).toBe(false);
+
+  await bk(`update app."We""ird ตาราง" set name = 'x'; delete from app.child; create table app.later (id int)`);
+  await bk('begin');
+  await expect(backups.restore('bk', file.id, { database: null, owners: true })).rejects.toThrow('ยังไม่จบ');
+  await bk('rollback');
+  await backups.restore('bk', file.id, { database: null, owners: true });
+  expect(await names()).toEqual(original);
+  const state = `select to_regclass('app.later') is not null, (select count(*) from app.v), pg_get_userbyid(relowner),
+    has_table_privilege('pg_read_all_stats', oid, 'select') from pg_class where oid = 'app.child'::regclass`;
+  expect((await bk(state)).results[0].rows).toEqual([['t', '1', 'pg_monitor', 't']]);
+
+  // Something made since then stands in the way: nothing changes, and the reason is shown.
+  await bk(`create view public.newer as select * from app.child; update app."We""ird ตาราง" set name = 'kept'`);
+  await expect(backups.restore('bk', file.id, { database: null, owners: true })).rejects.toThrow(/^ERROR: +cannot drop.*[^]*newer/);
+  expect((await names()).map((r) => r[1])).toEqual(['kept', 'kept']);
+
+  await backups.restore('bk', file.id, { database: 'bk_new', owners: false });
+  expect(await names('bkNew')).toEqual(original);
+  expect((await bk(state.replace("'app.later'", "'app.child'"), 'bkNew')).results[0].rows).toEqual([['t', '1', 'postgres', 'f']]);
+  await expect(backups.restore('bk', file.id, { database: 'bk_new', owners: false })).rejects.toThrow('already exists');
+  expect(await names('bkNew')).toEqual(original);
+
+  await db.setWritable('bk', false);
+  await expect(backups.restore('bk', file.id, { database: 'bk_no', owners: true })).rejects.toThrow('read-only');
+  await db.setWritable('bk', true);
+  await expect(backups.open(csvFile('select 1;'))).rejects.toThrow('เปิดเป็นไฟล์ backup ไม่ได้');
+  await expect(backups.backup('bk', '/nope/x.dump')).rejects.toThrow('No such file');
+}, 20_000);
+
+test('a backup or restore can be cancelled, and a damaged file changes nothing', async () => {
+  await db.disconnect('bk');
+  await ok('drop database if exists bk with (force)', 'admin');
+  await ok('create database bk', 'admin');
+  connections.bk = { ...base, id: 'bk', database: 'bk' };
+  await ok(`create table big as select g as id, md5(g::text) t from generate_series(1, 600000) g`, 'half', 'bk');
+  const backups = new Backups(db);
+  const path = join(mkdtempSync(join(tmpdir(), 'pgc-')), 'big.dump');
+  const underway = async () => {
+    while (!backups.progress()) await pause(1);
+  };
+  const cancelled = expect(backups.backup('bk', path)).rejects.toThrow(/^ยกเลิกแล้ว$/);
+  await underway();
+  backups.cancel();
+  await cancelled;
+  expect([existsSync(path), existsSync(`${path}.partial`)]).toEqual([false, false]);
+
+  await backups.backup('bk', path);
+  await ok('delete from big where id > 5', 'half', 'bk');
+  const left = async () => (await ok('select count(*) from big', 'half', 'bk')).results[0].rows[0][0];
+  const { id } = await backups.open(path);
+  for (const database of [null, 'bk_half']) {
+    const stopped = expect(backups.restore('bk', id, { database, owners: true })).rejects.toThrow(/^ยกเลิกแล้ว$/);
+    await underway();
+    backups.cancel();
+    await stopped;
+  }
+  const whole = readFileSync(path);
+  const cut = csvFile(whole.subarray(0, whole.length / 2));
+  await expect(backups.restore('bk', (await backups.open(cut)).id, { database: null, owners: true })).rejects.toThrow('end of file');
+  expect(await left()).toBe('5');
+  expect((await ok(`select count(*) from pg_database where datname = 'bk_half'`)).results[0].rows).toEqual([['0']]);
+  await backups.restore('bk', id, { database: null, owners: true });
+  expect([await left(), backups.isRunning()]).toEqual(['600000', false]);
+}, 30_000);
+
+test('replacing a database keeps what the backup lacks', async () => {
+  const fresh = async (database: string, options = '') => {
+    await db.disconnect(database);
+    await ok(`drop database if exists ${database} with (force)`, 'admin');
+    await ok(`create database ${database} ${options}`, 'admin');
+    connections[database] = { ...base, id: database, database };
+  };
+  let tab = 0;
+  const on = async (id: string, text: string) => (await ok(text, `r${tab++}`, id)).results.at(-1)!.rows;
+  const backups = new Backups(db);
+  const dir = mkdtempSync(join(tmpdir(), 'pgc-'));
+  const replace = { database: null, owners: true };
+
+  await fresh('bk', `template template0 locale_provider icu icu_locale 'th-TH'`);
+  await ok(`do $$ begin create role "John Smith"; exception when duplicate_object then null; end $$`, 'admin');
+  // Nested partitions with a key, an index and foreign keys on both sides.
+  await on('bk', `create schema app authorization "John Smith";
+    create table app.ev (id int, d int, primary key (id, d), unique (d, id)) partition by range (d);
+    create table app.ev1 partition of app.ev for values from (0) to (10) partition by range (id);
+    create table app.ev1a partition of app.ev1 for values from (0) to (100);
+    create table app.plain (id int primary key); insert into app.plain values (1);
+    alter table app.ev add column p int references app.plain; create index on app.ev (p);
+    comment on constraint ev_pkey on app.ev is 'key'; create table app.old (id int not null, d int not null, p int); insert into app.old values (6, 25, 1);
+    create table app.child (id int, d int, foreign key (id, d) references app.ev);
+    insert into app.ev values (1, 1, 1); insert into app.child values (1, 1)`);
+  await backups.backup('bk', join(dir, 'a.dump'));
+  const { id } = await backups.open(join(dir, 'a.dump'));
+  // The database's own defaults must not get in the way.
+  await on('bk', `create table app.later (id int); insert into app.ev values (2, 2, 1)`);
+  await on('bk', `alter database bk set default_transaction_read_only = on; alter database bk set transaction_timeout = '20ms'`);
+  await backups.restore('bk', id, replace);
+  await on('dev', 'alter database bk reset all');
+  const rows = `select (select count(*) from app.ev), (select count(*) from app.child), to_regclass('app.later') is not null,
+    (select count(*) from pg_index where not indisvalid)`;
+  await db.disconnect('bk');
+  expect(await on('bk', rows)).toEqual([['1', '1', 't', '0']]);
+
+  await on('bk', 'create table app.ev2 partition of app.ev for values from (10) to (20); insert into app.ev values (5, 15, 1)');
+  await expect(backups.restore('bk', id, replace)).rejects.toThrow(/partition .*: app.ev2\n/);
+  expect(await on('bk', rows)).toEqual([['2', '1', 't', '0']]);
+  // The early check cannot read an owner this server does not know; the script's own check still stops it.
+  await on('bk', 'alter table app.ev detach partition app.ev2; drop table app.ev2');
+  await on('bk', 'alter table app.ev owner to "John Smith"');
+  await backups.backup('bk', join(dir, 'c.dump'));
+  await on('dev', 'alter role "John Smith" rename to john');
+  await on('bk', 'create table app.ev2 partition of app.ev for values from (10) to (20); insert into app.ev values (5, 15, 1)');
+  const unknown = (await backups.open(join(dir, 'c.dump'))).id;
+  const failed = backups.restore('bk', unknown, { database: null, owners: false });
+  await expect(failed.finally(() => on('dev', 'alter role john rename to "John Smith"'))).rejects.toThrow(/partition .*: app.ev2\n/);
+  expect(await on('bk', rows)).toEqual([['2', '1', 't', '0']]);
+  await on('bk', 'alter table app.ev detach partition app.ev2; drop table app.ev2');
+  // A table of the file that has since become a partition of one that is not in it.
+  await on('bk', `create table app.neu (id int, d int, p int) partition by range (d);
+    alter table app.neu attach partition app.old for values from (20) to (30)`);
+  await expect(backups.restore('bk', id, replace)).rejects.toThrow(/partition .*: app.old\n/);
+  expect(await on('bk', 'select count(*) from app.neu')).toEqual([['1']]);
+  await on('bk', 'alter table app.neu detach partition app.old');
+
+  await on('bk', 'create table app.kin (id int, d int, p int); alter table app.old inherit app.kin');
+  await expect(backups.restore('bk', id, replace)).rejects.toThrow(/partition .*: app.old\n/);
+  await on('bk', 'alter table app.old no inherit app.kin');
+  // Attached since, but both are in the file, so they simply go back to how they were.
+  await on('bk', 'alter table app.ev attach partition app.old for values from (20) to (30)');
+  await backups.restore('bk', id, replace);
+  expect(await on('bk', 'select (select count(*) from app.ev), (select count(*) from app.old)')).toEqual([['1', '1']]);
+
+  // Added after the early check, which only the script itself can notice.
+  connections.other = { ...base, id: 'other', database: 'bk' };
+  await ok('begin; lock table app.ev in share update exclusive mode', 'adds', 'other');
+  const refused = expect(backups.restore('bk', id, replace)).rejects.toThrow(/partition .*: app.ev3\n/);
+  const waits = `select count(*) from pg_stat_activity where datname = 'bk' and wait_event_type = 'Lock'`;
+  while ((await on('dev', waits))[0][0] === '0') await pause(20);
+  await ok('create table app.ev3 partition of app.ev for values from (30) to (40); commit', 'adds', 'other');
+  await refused;
+  await db.disconnect('other');
+  await on('bk', 'alter table app.ev detach partition app.ev3; drop table app.ev3');
+  await backups.restore('bk', id, replace);
+  expect(await on('bk', `select obj_description(oid) from pg_constraint where conname = 'ev_pkey'`)).toEqual([['key']]);
+
+  connections.bk_new = { ...base, id: 'bk_new', database: 'bk_new' };
+  for (const old of ['bkNew', 'bk_new']) await db.disconnect(old);
+  await ok('drop database if exists bk_new with (force)', 'admin');
+  await backups.restore('bk', id, { database: 'bk_new', owners: true });
+  const locale = `select datlocprovider, datlocale from pg_database where datname = 'bk_new'`;
+  expect(await on('dev', locale)).toEqual([['i', 'th-TH']]);
+  // Names that begin with the name of something that is kept; the extension's own table keeps its rows.
+  await on('bk', `create table public.cfg (id int); create table public."cfg old" (id int); insert into public."cfg old" values (1);
+    create schema "app old"; create table "app old".t (id int); create schema "public data" authorization "John Smith";
+    insert into public.cfg values (1); alter extension plpgsql add table public.cfg;
+    update pg_extension set extconfig = array['public.cfg'::regclass::oid], extcondition = array[''] where extname = 'plpgsql'`);
+  await backups.backup('bk', join(dir, 'names.dump'));
+  const names = (await backups.open(join(dir, 'names.dump'))).id;
+  await on('bk', 'drop schema "app old" cascade');
+  await backups.restore('bk', names, replace);
+  const kept = `select (select count(*) from public.cfg), (select count(*) from public."cfg old"), to_regclass('"app old".t') is not null`;
+  expect(await on('bk', kept)).toEqual([['1', '1', 't']]);
+  await on('dev', 'drop database if exists bk_names with (force)');
+  await on('bk', 'update pg_extension set extconfig = null, extcondition = null; alter extension plpgsql drop table public.cfg');
+  await backups.backup('bk', join(dir, 'names.dump'));
+  await backups.restore('bk', (await backups.open(join(dir, 'names.dump'))).id, { database: 'bk_names', owners: true });
+  await expect(backups.restore('bk', id, { database: 'ก'.repeat(22), owners: true })).rejects.toThrow('63 bytes');
+}, 20_000);
+
+test('a cancel that comes after the COMMIT reports the restore as done', async () => {
+  const proxy = createServer((client) => {
+    const server = createConnection(55432, '127.0.0.1');
+    for (const socket of [client, server]) socket.on('error', () => {});
+    let held = 0;
+    client.on('data', (data) => {
+      if (data.includes('COMMIT;')) held = 400;
+      server.write(data);
+    });
+    server.on('data', (data) => setTimeout(() => client.write(data), held));
+    client.on('close', () => server.destroy());
+    server.on('close', () => client.destroy());
+  });
+  await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+  connections.slow = { ...base, id: 'slow', database: 'bk', port: (proxy.address() as { port: number }).port };
+  await db.disconnect('bk');
+  await ok('drop database if exists bk with (force)', 'admin');
+  await ok('create database bk', 'admin');
+  await ok('create table one (id int); insert into one values (1)', 'one', 'slow');
+  const path = join(mkdtempSync(join(tmpdir(), 'pgc-')), 'one.dump');
+  const backups = new Backups(db);
+  await backups.backup('slow', path);
+  await ok('delete from one', 'one', 'slow');
+  const { id } = await backups.open(path);
+  const restore = backups.restore('slow', id, { database: null, owners: true });
+  const count = async () => (await sql('select count(*) from one', 'watch', 'bk')).results[0]?.rows[0][0];
+  while ((await count()) !== '1') await pause(5);
+  await backups.stop();
+  await restore;
+  await db.disconnect('slow');
+  proxy.close();
+}, 20_000);
+
 test('explains connection failures', async () => {
   const fail = (c: Partial<IConnection>, password = 'test') => db.test({ ...base, ...c }, { password }).catch((e) => toError(e).message);
   expect(await fail({ port: 1 })).toContain('ECONNREFUSED');
@@ -328,6 +552,14 @@ test('connects through SSH and refuses an unverified host', async () => {
   expect((await db.connect('ssh')).version).toMatch(/^17/);
   expect((await ok('select 7', 'x', 'ssh')).results[0].rows).toEqual([['7']]);
   expect(hosts[0]).toMatch(/^127\.0\.0\.1:\d+ SHA256:/);
+  // pg_dump goes through the same tunnel.
+  connections.ssh.database = 'template1';
+  await db.disconnect('ssh');
+  const path = join(mkdtempSync(join(tmpdir(), 'pgc-')), 'ssh.dump');
+  const backups = new Backups(db);
+  await backups.backup('ssh', path);
+  expect((await backups.open(path)).database).toBe('template1');
+  connections.ssh.database = 'postgres';
   await db.disconnect('ssh');
   const byKey: IConnection = { ...connections.ssh, ssh: { host: '127.0.0.1', port, user: 'ec2-user', auth: 'key', keyPath } };
   expect(await db.test(byKey, { password: 'test' })).toMatch(/^17/);
