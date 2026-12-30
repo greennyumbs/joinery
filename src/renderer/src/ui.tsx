@@ -4,13 +4,13 @@ import type { TMenuAction } from '../../shared/types';
 import { api } from './api';
 
 /** While `busy` it cannot be closed, so the outcome is always seen. */
-export function Modal(props: { title: string; wide?: boolean; busy?: boolean; onClose: () => void; children: ReactNode }) {
+export function Modal(props: { title: string; wide?: boolean | 'full'; busy?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     ref.current?.showModal();
   }, []);
   return (
-    <dialog ref={ref} className={props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose} {...{ closedby: props.busy ? 'none' : 'closerequest' }}>
+    <dialog ref={ref} className={props.wide === 'full' ? 'full' : props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose} {...{ closedby: props.busy ? 'none' : 'closerequest' }}>
       <header>
         <h2>{props.title}</h2>
         <button className="icon" aria-label="ปิด" disabled={props.busy} onClick={() => ref.current?.close()}>

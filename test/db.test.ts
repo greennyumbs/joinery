@@ -635,6 +635,7 @@ test('cancel works while the browse pool is full, and closing a tab stops its qu
   await slowView();
   const slow = Promise.allSettled(Array.from({ length: 5 }, () => db.fetchPage('dev', q('slow', { limit: 1000 }))));
   await ok('select 1', 'c2');
+  expect((await db.listActivity('dev')).backends.filter((b) => b.query!.includes('"slow"')).length).toBeGreaterThan(0);
   const running = sql("select pg_sleep(20), 'marker_cancel'", 'c2');
   await pause(100);
   const started = Date.now();
@@ -649,6 +650,60 @@ test('cancel works while the browse pool is full, and closing a tab stops its qu
   await slow;
   const left = await ok(`select count(*) from pg_stat_activity where state = 'active' and query like '%marker_cancel%' and pid <> pg_backend_pid()`);
   expect(left.results[0].rows).toEqual([['0']]);
+});
+
+test('lists what the server runs and kills only the transaction that was shown', async () => {
+  const find = async (marker: string) => (await db.listActivity('prod')).backends.find((b) => b.query!.includes(marker));
+  await db.setWritable('prod', false);
+  const slow = sql("select pg_sleep(20), 'marker_kill'", 'k1');
+  await pause(100);
+  const running = (await find('marker_kill'))!;
+  expect(running).toMatchObject({ datname: 'postgres', usename: 'postgres', application_name: 'Joinery', state: 'active', leader_pid: null });
+  expect(running.elapsed).toMatch(/^00:00:0/);
+  await db.killBackend('prod', running.pid!, running.key!);
+  expect((await slow).error!.message).toContain('terminating connection');
+  expect(await find('marker_kill')).toBeUndefined();
+
+  // The same connection, in a later transaction.
+  // The e2e run uses another database of the same server, maybe right now.
+  const open = async (state = 'idle in transaction') =>
+    (await db.listActivity('prod')).backends.filter((b) => b.state === state && b.datname === 'postgres');
+  await ok('begin', 'k2');
+  const [old] = await open();
+  await ok('commit; begin', 'k2');
+  await expect(db.killBackend('prod', old.pid!, old.key!)).rejects.toThrow('จบไปแล้ว');
+  expect((await open()).map((b) => b.pid)).toEqual([old.pid]);
+  await ok('commit', 'k2');
+  expect(await open()).toEqual([]);
+
+  // A failed transaction, which has no start time of its own any more.
+  await sql('begin; select 1/0', 'k2');
+  const [failed] = await open('idle in transaction (aborted)');
+  await db.killBackend('prod', failed.pid!, failed.key!);
+
+  // One statement that commits as it goes.
+  const batch = sql("do $$ begin for i in 1..400 loop perform pg_sleep(0.05); commit; end loop; end $$ -- marker_batch", 'k4');
+  await pause(100);
+  const job = (await find('marker_batch'))!;
+  await pause(300);
+  expect((await find('marker_batch'))!.key).not.toBe(job.key);
+  await db.killBackend('prod', job.pid!, job.key!);
+  expect((await batch).error!.message).toContain('terminating connection');
+
+  // Without the right to look, a user learns that there is more, and cannot kill it.
+  await ok("drop role if exists pgc_low; create role pgc_low login password 'test'");
+  connections.low = { ...base, id: 'low', user: 'pgc_low', database: 'postgres' };
+  const other = sql("select pg_sleep(20), 'marker_other'", 'k3');
+  await pause(100);
+  const seen = await db.listActivity('low');
+  expect(seen.backends).toEqual([]);
+  expect(seen.hidden).toBeGreaterThan(0);
+  const target = (await find('marker_other'))!;
+  await expect(db.killBackend('low', target.pid!, target.key!)).rejects.toThrow();
+  await db.cancel('dev', 'k3');
+  expect((await other).error!.message).toContain('canceling');
+  await db.disconnect('low');
+  await ok('drop role pgc_low');
 });
 
 test('SET lasts between runs on a read-only connection, and BEGIN says it does not', async () => {

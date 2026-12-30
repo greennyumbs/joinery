@@ -31,6 +31,7 @@ Needs PostgreSQL 12 or later.
 - A backup is one `pg_dump` custom-format file of the whole database, which `pg_restore` and other clients can read too.
 - A restore runs in one transaction. Replacing a database drops and recreates what the file holds and leaves everything else; it fails, changing nothing, if a newer object depends on something it must drop, or if a partition, or the parent of an inherited table, is not in the file. Restoring into a new database touches nothing that exists. Settings and grants of the database itself, and subscriptions, are never in a backup. A publication made after the backup loses the tables that a restore replaces.
 - `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
+- Cmd+. lists what the server is running, for every client. Kill ends the whole connection, on a read-only connection too, and refuses if it has moved on to another transaction. Seeing or killing the queries of other users needs the rights PostgreSQL asks for (`pg_read_all_stats`, `pg_signal_backend`).
 - Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
 - Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.
 - "Explain" plans a statement without running it. Its ANALYZE entry runs the statement, and asks first unless the connection is read-only.

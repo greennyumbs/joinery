@@ -2,6 +2,7 @@ import { IconCode, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, I
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { relation as sqlName } from '../../shared/sql';
 import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
+import { ActivityDialog } from './ActivityDialog';
 import { api, messageOf } from './api';
 import { BackupDialog, RestoreDialog } from './BackupDialogs';
 import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
@@ -30,6 +31,7 @@ type TDialog =
   | { kind: 'group'; group: IGroup | null }
   | { kind: 'backup'; connection: IConnection }
   | { kind: 'restore'; connection: IConnection; file: IBackup }
+  | { kind: 'activity'; connection: IConnection }
   | { kind: 'theme' }
   | { kind: 'open' };
 
@@ -242,6 +244,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
       if (session.writable) void chooseBackup(connection);
       else setError('Connection นี้เป็น read-only กดปุ่ม Read-only ด้านบนเพื่อปลดล็อกก่อน');
     },
+    activity: () => connection && session?.status === 'open' && setDialog({ kind: 'activity', connection }),
     'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
     'close-tab': () => activeTab && void closeTab(activeTab),
@@ -410,6 +413,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
       )}
       {dialog?.kind === 'group' && <GroupForm group={dialog.group} onDone={done} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'backup' && <BackupDialog connection={dialog.connection} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'activity' && <ActivityDialog connection={dialog.connection} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'restore' && (
         <RestoreDialog
           {...dialog}

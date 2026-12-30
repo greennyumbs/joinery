@@ -166,6 +166,7 @@ input.cell-input { border-radius: 0; border: 0; padding: 0 8px; font: inherit; o
 
 dialog { width: 520px; max-width: 92vw; max-height: 86vh; padding: 16px; color: var(--tx); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
 dialog.wide { width: 760px; }
+dialog.full { width: 94vw; max-width: none; }
 dialog::backdrop { background: rgb(0 0 0 / 45%); }
 dialog > header { display: flex; justify-content: space-between; margin-bottom: 12px; }
 dialog footer { display: flex; align-items: center; gap: 8px; margin-top: 12px; justify-content: flex-end; }
@@ -179,6 +180,15 @@ dialog .path { overflow-wrap: anywhere; user-select: text; }
 dialog .restore-options { display: grid; gap: 8px; margin: 14px 0; accent-color: var(--ac); }
 .restore-options input:disabled { opacity: .5; }
 .restore-options > :is(p, input:not([type])) { margin-left: 22px; }
+.activity { height: 56vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.activity table { min-width: 100%; border-collapse: collapse; font: 12px/1.5 var(--mono); }
+.activity :is(th, td) { max-width: 420px; padding: 4px 10px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.activity th { position: sticky; top: 0; background: var(--bg); font-family: inherit; }
+.activity tr[aria-selected='true'] { background: color-mix(in srgb, var(--tx) 14%, transparent); }
+.activity tr:focus-visible { outline-color: var(--tx); }
+.activity p { padding: 10px; }
+.activity ~ pre { margin-top: 10px; }
+.activity + .sql-preview { max-height: 14vh; }
 .mapping { max-height: 40vh; overflow: auto; }
 .mapping table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .mapping :is(th, td) { padding: 4px 10px 4px 0; text-align: left; font-weight: 400; border-bottom: 1px solid var(--line); }

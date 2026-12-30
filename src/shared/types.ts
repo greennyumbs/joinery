@@ -205,6 +205,19 @@ export interface ISessionInfo {
 
 export type TExportFormat = 'csv' | 'json';
 
+/** As TablePlus shows them, plus how long the backend has been in its state. */
+export const BACKEND_COLUMNS = [
+  'datname', 'pid', 'leader_pid', 'usename', 'application_name', 'client_addr', 'client_port', 'query_start', 'elapsed', 'state', 'query_id', 'query',
+] as const;
+/** `key` tells this backend and transaction from a later one with the same pid. */
+export type IBackend = Record<(typeof BACKEND_COLUMNS)[number] | 'key', TCell>;
+
+export interface IActivity {
+  backends: IBackend[];
+  /** Connections of other users that this one may not look into. */
+  hidden: number;
+}
+
 /** A chosen CSV file. */
 export interface ICsv {
   /** Names the file, as it was when it was read, to the main process. */
@@ -286,6 +299,11 @@ export interface IApi {
   cancelSql(id: string, tabId: string): Promise<void>;
   closeEditor(id: string, tabId: string): Promise<void>;
 
+  /** Everything the server is running, except idle connections. */
+  listActivity(id: string): Promise<IActivity>;
+  /** Ends the whole connection. Fails if it has moved on to another transaction. */
+  killBackend(id: string, pid: string, key: string): Promise<void>;
+
   /** Resolves to the written path, or null when the user cancels. */
   exportTable(id: string, query: ITableQuery, format: TExportFormat): Promise<string | null>;
   exportRows(name: string, fields: IField[], rows: TRow[], format: TExportFormat): Promise<string | null>;
@@ -318,4 +336,13 @@ export interface IApi {
   setUnsaved(count: number): Promise<void>;
 }
 
-export type TMenuAction = 'new-query' | 'close-tab' | 'quick-open' | 'refresh' | 'commit' | 'new-connection' | 'backup' | 'restore';
+export type TMenuAction =
+  | 'new-query'
+  | 'close-tab'
+  | 'quick-open'
+  | 'refresh'
+  | 'commit'
+  | 'new-connection'
+  | 'backup'
+  | 'restore'
+  | 'activity';

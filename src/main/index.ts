@@ -111,6 +111,9 @@ function createApi(store: Store, db: Database, backups: Backups): IApi {
     cancelSql: (id, tabId) => db.cancel(id, tabId),
     closeEditor: (id, tabId) => db.closeEditor(id, tabId),
 
+    listActivity: (id) => db.listActivity(id),
+    killBackend: (id, pid, key) => db.killBackend(id, pid, key),
+
     exportTable: async (id, query, format) => {
       const path = await askSavePath(query.table, format);
       if (path) await db.exportTable(id, query, format, path);
@@ -209,6 +212,8 @@ function buildMenu() {
           { role: 'zoomIn' },
           { role: 'zoomOut' },
           { role: 'togglefullscreen' },
+          { type: 'separator' },
+          item('Running Queries…', 'CmdOrCtrl+.', 'activity'),
           ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' as const }]),
         ],
       },

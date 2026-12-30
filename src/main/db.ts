@@ -10,6 +10,8 @@ import { copyLine } from '../shared/csv';
 import { exporter } from '../shared/export';
 import { buildWrites, ident, lockRow, relation, selectAll, selectCount, selectPage, splitSql } from '../shared/sql';
 import type {
+  IActivity,
+  IBackend,
   IChangeSet,
   IColumn,
   IConnection,
@@ -115,6 +117,8 @@ interface IEditor {
 interface ISession {
   config: pg.ClientConfig;
   pool: pg.Pool;
+  /** Lists and kills queries. Separate, because blocked queries can fill the other one. */
+  monitor: pg.Pool;
   tunnel?: ITunnel;
   version: string;
   editors: Map<string, Promise<IEditor>>;
@@ -250,15 +254,11 @@ export class Database {
 
   private async open(id: string): Promise<ISession> {
     const { config, tunnel } = await this.configure(this.deps.connection(id), this.deps.secrets(id));
-    const pool = new pg.Pool({ ...config, max: 5, idleTimeoutMillis: 60_000 });
-    // An idle client losing its server is not fatal; the pool replaces it.
-    pool.on('error', () => {});
-    // The pool stops listening while a client is checked out; its query still rejects.
-    pool.on('connect', (client) => client.on('error', () => {}));
+    const pool = createPool(config, 5);
     try {
       const client = await pool.connect();
       try {
-        return { config, pool, tunnel, version: await serverVersion(client), editors: new Map() };
+        return { config, pool, monitor: createPool({ ...config, query_timeout: 15_000 }, 1), tunnel, version: await serverVersion(client), editors: new Map() };
       } finally {
         client.release();
       }
@@ -273,9 +273,8 @@ export class Database {
    * Read-only per transaction rather than per session: a session-level SET would leak
    * to other clients behind a transaction-pooling PgBouncer.
    */
-  private async read<T>(id: string, run: (client: pg.PoolClient) => Promise<T>, timeout = BROWSE_TIMEOUT): Promise<T> {
-    const { pool } = await this.session(id);
-    const client = await pool.connect();
+  private async read<T>(id: string, run: (client: pg.PoolClient) => Promise<T>, timeout = BROWSE_TIMEOUT, via: 'pool' | 'monitor' = 'pool'): Promise<T> {
+    const client = await (await this.session(id))[via].connect();
     let broken: Error | undefined;
     try {
       await client.query('BEGIN READ ONLY');
@@ -420,6 +419,58 @@ export class Database {
       },
       '0',
     );
+  }
+
+  // --- server activity ---------------------------------------------------
+
+  private monitor<T>(id: string, run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    return this.read(id, run, '10s', 'monitor');
+  }
+
+  listActivity(id: string): Promise<IActivity> {
+    return this.monitor(id, async (client) => {
+      // Replication is left out: it never ends, and killing it stops a replica.
+      const { rows } = await client.query<IBackend>(
+        // leader_pid came with PostgreSQL 13 and query_id with 14; through jsonb a missing one is NULL.
+        `SELECT json_build_array(backend_start::text, xact_start::text, query_start::text)::text AS key, datname, pid, to_jsonb(a)->>'leader_pid' AS leader_pid, usename, application_name,
+                host(client_addr) AS client_addr, client_port, date_trunc('second', query_start)::text AS query_start,
+                date_trunc('second', clock_timestamp() - state_change)::text AS elapsed, state,
+                to_jsonb(a)->>'query_id' AS query_id, query
+         FROM pg_stat_activity a
+         WHERE state NOT IN ('idle', 'disabled') AND pid <> pg_backend_pid() AND backend_type <> 'walsender'
+         ORDER BY state_change`,
+      );
+      const { rows: hidden } = await client.query<string[]>({
+        rowMode: 'array',
+        text: `SELECT count(*) FROM pg_stat_activity WHERE query = '<insufficient privilege>' AND datname IS NOT NULL`,
+      });
+      return { backends: rows, hidden: Number(hidden[0][0]) };
+    });
+  }
+
+  async killBackend(id: string, pid: string, key: string): Promise<void> {
+    const [backend, transaction, statement] = JSON.parse(key) as TRow;
+    const sent = await this.monitor(id, (client) =>
+      // A pid is reused by later connections, and a pooled connection by later queries, so the pid alone
+      // could end one that the user never saw. A procedure that commits keeps its statement but not its
+      // transaction; a session that is idle in a transaction keeps the transaction. A fastpath call keeps
+      // the start time of the query before it.
+      client.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+         WHERE pid = $1 AND backend_start::text = $2 AND state NOT IN ('idle', 'fastpath function call') AND (xact_start::text = $3 OR query_start::text = $4)`,
+        [pid, backend, transaction, statement],
+      ),
+    );
+    if (!sent.rowCount) throw new Error('Query นี้จบไปแล้ว ไม่ได้ kill อะไร');
+    // The signal is only a request; the backend ends when it next checks for one.
+    for (let i = 0; i < 30; i++) {
+      const left = await this.monitor(id, (client) =>
+        client.query('SELECT FROM pg_stat_activity WHERE pid = $1 AND backend_start::text = $2', [pid, backend]),
+      );
+      if (!left.rowCount) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(`ส่งคำสั่ง kill ไปที่ pid ${pid} แล้ว แต่ยังไม่หยุด กด Refresh ดูอีกครั้ง`);
   }
 
   // --- editing -----------------------------------------------------------
@@ -744,10 +795,19 @@ async function closeCursor(client: pg.ClientBase, cursor: Cursor): Promise<void>
   client.off('end', ended);
 }
 
-async function close({ pool, editors, tunnel }: ISession): Promise<void> {
+function createPool(config: pg.ClientConfig, max: number): pg.Pool {
+  const pool = new pg.Pool({ ...config, max, idleTimeoutMillis: 60_000 });
+  // An idle client losing its server is not fatal; the pool replaces it.
+  pool.on('error', () => {});
+  // The pool stops listening while a client is checked out; its query still rejects.
+  pool.on('connect', (client) => client.on('error', () => {}));
+  return pool;
+}
+
+async function close({ pool, monitor, editors, tunnel }: ISession): Promise<void> {
   for (const editor of editors.values()) editor.then((e) => kill(e.client)).catch(() => {});
   editors.clear();
-  const ended = pool.end().catch(() => {});
+  const ended = Promise.allSettled([pool.end(), monitor.end()]);
   // A stuck query must not keep the app from closing the connection.
   await Promise.race([ended, new Promise((r) => setTimeout(r, 1000))]);
   tunnel?.close();

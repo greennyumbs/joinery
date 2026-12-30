@@ -362,6 +362,47 @@ test('production refuses writes until unlocked', async () => {
   await button('Read-only').waitFor();
 });
 
+test('shows the running queries and kills one', async () => {
+  await button(/^live/, false).first().click();
+  const victim = new pg.Client({ connectionString: URL, application_name: 'victim' });
+  victim.on('error', () => {});
+  await victim.connect();
+  // A later row, which Tab must not wander to.
+  const other = new pg.Client({ connectionString: URL });
+  await other.connect();
+  const ended = victim.query("select pg_sleep(60), 'marker_e2e'").catch((e: Error) => e.message);
+  await other.query("begin; select 'marker_later'");
+  // The menu item itself, so that its shortcut stays wired.
+  await app.evaluate(({ Menu }) => {
+    const items = Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []);
+    items.find((i) => i.accelerator === 'CmdOrCtrl+.')!.click();
+  });
+  const dialog = page.getByRole('dialog', { name: 'Running Queries' });
+  const row = dialog.getByRole('row', { name: /marker_e2e/ });
+  await row.click();
+  await dialog.locator('.sql-preview').getByText('marker_e2e').waitFor();
+  await shot('activity');
+  await answer(1);
+  await button('Kill').click();
+  await dialog.getByRole('button', { name: 'Refresh' }).and(page.locator(':enabled')).waitFor();
+  expect(await row.count()).toBe(1);
+  // By keyboard: arrows choose, and Tab leaves the table without changing the choice.
+  await dialog.getByRole('row').nth(1).click();
+  for (let i = 0; i < 10 && (await row.getAttribute('aria-selected')) !== 'true'; i++) await page.keyboard.press('ArrowDown');
+  for (let i = 0; i < 10 && !(await button('Kill').evaluate((b) => b === document.activeElement)); i++) await page.keyboard.press('Tab');
+  expect(await row.getAttribute('aria-selected')).toBe('true');
+  await answer(0);
+  await page.keyboard.press('Enter');
+  await row.waitFor({ state: 'detached' });
+  expect(await ended).toContain('terminating connection');
+  expect(await dialog.getByRole('alert').count()).toBe(0);
+  expect(await button('Kill').isDisabled()).toBe(true);
+  await button('Dismiss').click();
+  await dialog.waitFor({ state: 'detached' });
+  await other.end();
+  await victim.end().catch(() => {});
+});
+
 test('picks several rows to copy or delete', async () => {
   await button('dev').click();
   await relation('notes').click();
