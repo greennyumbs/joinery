@@ -149,12 +149,13 @@
   & .gutter { border-color: transparent; font-size: 11px; animation: fill linear both; animation-timeline: --across; animation-range: 0 1px; }
   & .th button, & .th button:disabled { font-family: var(--ui); font-size: 12.5px; }
   & .tr:where(:hover) .td { background: color-mix(in srgb, var(--tx) 7%, transparent); }
-  & .tr.current .td { background: color-mix(in srgb, var(--tx) 10%, transparent); }
+  & .tr.current .td:where(:not(.edited)) { background: color-mix(in srgb, var(--tx) 10%, transparent); }
   & .tr.picked .td { background: color-mix(in srgb, var(--tx) 17%, transparent); }
   & .follow { background: var(--picked); box-shadow: none; }
   & .td.active { border-radius: 6px; outline-color: color-mix(in srgb, var(--tx) 80%, transparent); }
   & input.cell-input { padding: 0 8px; border: 0; border-radius: 6px; box-shadow: none; outline-color: var(--tx); }
-  & .inspector { width: 272px; padding: 12px; }
+  & .inspector { width: 272px; }
+  & .field { padding: 5px 12px 8px; }
 
   & .cm-editor { background: none; }
   & .cm-editor .cm-scroller { scroll-timeline: --code x; }

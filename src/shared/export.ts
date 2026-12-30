@@ -6,9 +6,10 @@ const csvCell = (v: TCell) => {
   return v === '' || /[",\t\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
 };
 
+export const BOOL = 16;
 /** An edited cell holds what was typed, so it may be `true`; undefined when it is no clear true or false. */
 export function readBool(v: TCell, oid: number): boolean | undefined {
-  if (oid !== 16 || v === null) return undefined;
+  if (oid !== BOOL || v === null) return undefined;
   return /^(t|true)$/i.test(v) ? true : /^(f|false)$/i.test(v) ? false : undefined;
 }
 

@@ -1,8 +1,8 @@
 import { IconArrowDown, IconArrowUp, IconArrowUpRight, IconCheck, IconCopy, IconKey, IconX } from '@tabler/icons-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { formatJson } from '../../shared/json';
-import { exporter, readBool, toTsv } from '../../shared/export';
+import { BOOL, exporter, readBool, toTsv } from '../../shared/export';
 import type { ISort, TCell, TExportFormat, TRow } from '../../shared/types';
 import { api } from './api';
 import { popup, type TMenuItem } from './ui';
@@ -10,6 +10,9 @@ import { popup, type TMenuItem } from './ui';
 const ROW_HEIGHT = 26;
 const GUTTER = 52;
 const NONE: ReadonlySet<number> = new Set();
+
+/** The pane with every column of the selected row, one setting for all tabs. */
+export const DetailsContext = createContext({ open: true, set: (_open: boolean) => {} });
 
 export interface IGridColumn {
   name: string;
@@ -62,14 +65,28 @@ export function DataGrid(props: IProps) {
   if (source !== props.source) {
     setSource(props.source);
     setEditing(false);
-    // The same position may now hold another row, and the inspector would keep typing into it.
+    // The same position may now hold another row, and the row details would keep typing into it.
     setSelected(null);
     setPicked(NONE);
     anchor.current = 0;
   }
   const latestSource = useRef(props.source);
   latestSource.current = props.source;
+  const details = useContext(DetailsContext);
+  /** The selected cell's own field in the row details. */
   const inspector = useRef<HTMLTextAreaElement>(null);
+  const wantsInspector = useRef(false);
+  const focusInspector = () => {
+    setEditing(false);
+    if (details.open) return inspector.current?.focus();
+    wantsInspector.current = true;
+    details.set(true);
+  };
+  useEffect(() => {
+    if (!wantsInspector.current || !inspector.current) return;
+    wantsInspector.current = false;
+    inspector.current.focus();
+  });
 
   const widths = useMemo(
     () =>
@@ -92,10 +109,10 @@ export function DataGrid(props: IProps) {
   const cell = selected && selected.r < rows.length && selected.c < columns.length ? selected : null;
   const canEdit = (c: number) => !!onEdit && !columns[c].readOnly;
 
-  /** A one-line input would drop line breaks, so those values open in the inspector. */
+  /** A one-line input would drop line breaks, so those values open in the row details. */
   const startEdit = (r: number, c: number) => {
     if (!canEdit(c)) return;
-    if (/[\r\n]/.test(rows[r][c] ?? '')) inspector.current?.focus();
+    if (/[\r\n]/.test(rows[r][c] ?? '')) focusInspector();
     else setEditing(true);
   };
 
@@ -310,10 +327,7 @@ export function DataGrid(props: IProps) {
                       loaded={props.loadedValue?.(r, c)}
                       onEdit={(v) => onEdit!(r, c, v)}
                       onDone={finish}
-                      onMultiline={() => {
-                        setEditing(false);
-                        inspector.current?.focus();
-                      }}
+                      onMultiline={focusInspector}
                     />
                   );
                 }
@@ -343,14 +357,30 @@ export function DataGrid(props: IProps) {
           ))}
         </div>
       </div>
-      {cell && (
-        <Inspector
-          key={`${cell.r}:${cell.c}`}
-          textarea={inspector}
-          column={columns[cell.c]}
-          value={rows[cell.r][cell.c]}
-          onEdit={canEdit(cell.c) ? (value) => onEdit!(cell.r, cell.c, value) : undefined}
-        />
+      {details.open && (
+        <aside className="inspector" aria-label="รายละเอียดแถว">
+          {cell ? (
+            columns.map((column, c) => (
+              <Field
+                key={`${cell.r}:${c}`}
+                textarea={c === cell.c ? inspector : undefined}
+                active={c === cell.c}
+                column={column}
+                value={rows[cell.r][c]}
+                loaded={props.loadedValue?.(cell.r, c)}
+                hint={props.placeholder?.(cell.r, c)}
+                edited={props.isEdited?.(cell.r, c)}
+                onFocus={() => {
+                  setEditing(false);
+                  setSelected({ r: cell.r, c });
+                }}
+                onEdit={canEdit(c) ? (value) => onEdit!(cell.r, c, value) : undefined}
+              />
+            ))
+          ) : (
+            <p className="muted">คลิกแถวเพื่อดูทุก column</p>
+          )}
+        </aside>
       )}
     </div>
   );
@@ -382,7 +412,7 @@ function CellInput(props: {
       style={{ width: props.width }}
       aria-label="แก้ค่า"
       value={props.value ?? ''}
-      // Erasing what was typed gives back NULL or DEFAULT; an empty string is set in the inspector.
+      // Erasing what was typed gives back NULL or DEFAULT; an empty string has its own button in the row details.
       onChange={(e) => props.onEdit(e.target.value === '' && props.loaded == null ? props.loaded : e.target.value)}
       onPaste={(e) => {
         const text = e.clipboardData.getData('text/plain');
@@ -407,59 +437,89 @@ function CellInput(props: {
   );
 }
 
-/** Full value of the selected cell, for long text and JSON. */
-function Inspector(props: {
+/** One column of the selected row, with its full value. */
+function Field(props: {
   column: IGridColumn;
   value: TCell;
-  textarea: RefObject<HTMLTextAreaElement | null>;
-  onEdit?: (value: TCell) => void;
+  /** The value before any edit; undefined for a new row. */
+  loaded: TCell | undefined;
+  hint?: string;
+  active: boolean;
+  edited?: boolean;
+  textarea?: RefObject<HTMLTextAreaElement | null>;
+  onFocus: () => void;
+  onEdit?: (value: TCell | undefined) => void;
 }) {
-  const { column, value } = props;
+  const { column, value, active, loaded } = props;
   const [draft, setDraft] = useState<string | null>(null);
+  const field = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active) field.current?.scrollIntoView({ block: 'nearest' });
+  }, [active]);
   // A textarea only speaks \n. Pure CRLF text is converted back; a mix could not be, so it stays read-only.
-  const crlf = !!value?.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/.test(value);
-  const mixed = !crlf && !!value?.includes('\r');
+  const { crlf, mixed, shown } = useMemo(() => {
+    const crlf = !!value?.includes('\r\n') && !/(^|[^\r])\n|\r(?!\n)/.test(value);
+    const text = (value ?? '').replace(/\r\n?/g, '\n');
+    return { crlf, mixed: !crlf && !!value?.includes('\r'), shown: /^jsonb?$/.test(column.type ?? '') ? formatJson(text) : text };
+  }, [value, column.type]);
   const onEdit = mixed ? undefined : props.onEdit;
   const toValue = (text: string) => (crlf ? text.replaceAll('\n', '\r\n') : text);
-  const text = (value ?? '').replace(/\r\n?/g, '\n');
   // A draft that no longer matches was discarded elsewhere.
   const live = draft !== null && toValue(draft) === value;
-  const shown = live ? draft : /^jsonb?$/.test(column.type ?? '') ? formatJson(text) : text;
+  const bool = readBool(value, column.oid);
+  const isBool = column.oid === BOOL && (value === null || bool !== undefined);
   return (
-    <aside className="inspector" aria-label="ค่าของ cell">
+    <div ref={field} className={`field ${active ? 'active' : ''} ${props.edited ? 'edited' : ''}`} onFocus={props.onFocus}>
       <header>
+        {column.isKey && <IconKey size={12} />}
         <b title={column.name}>{column.name}</b>
         <span className="muted">{column.type}</span>
-      </header>
-      <textarea
-        ref={props.textarea}
-        aria-label={`ค่า ${column.name}`}
-        spellCheck={false}
-        readOnly={!onEdit}
-        value={shown}
-        placeholder={value === null ? 'NULL' : 'ข้อความว่าง'}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          onEdit!(toValue(e.target.value));
-        }}
-      />
-      {mixed && props.onEdit && <p className="muted">มี \r ปนกับ \n แก้ผ่าน SQL แทน</p>}
-      <footer>
-        <button onClick={() => void navigator.clipboard.writeText(value ?? '')}>
-          <IconCopy size={14} /> Copy
+        <button className="icon" aria-label={`Copy ${column.name}`} title="Copy" onClick={() => void navigator.clipboard.writeText(value ?? '')}>
+          <IconCopy size={13} />
         </button>
-        {onEdit && (
+        {onEdit && !(isBool && value === null) && (
           <button
-            disabled={value === null}
+            className="link"
+            aria-label={value === null ? `Set empty ${column.name}` : `Set NULL ${column.name}`}
+            title={value === null ? 'ตั้งเป็นข้อความว่าง' : 'ตั้งเป็น NULL'}
             onClick={() => {
               setDraft(null);
-              onEdit(null);
+              onEdit(value === null ? '' : null);
             }}
           >
-            Set NULL
+            {value === null ? 'ว่าง' : 'NULL'}
           </button>
         )}
-      </footer>
-    </aside>
+      </header>
+      {isBool ? (
+        <select
+          aria-label={`ค่า ${column.name}`}
+          disabled={!onEdit}
+          value={props.hint ? 'default' : bool === undefined ? '' : bool ? 't' : 'f'}
+          onChange={(e) => onEdit!(e.target.value === 'default' ? undefined : e.target.value || null)}
+        >
+          {onEdit && loaded === undefined && <option value="default">DEFAULT</option>}
+          <option value="">NULL</option>
+          <option value="t">✓ true</option>
+          <option value="f">✗ false</option>
+        </select>
+      ) : (
+        <textarea
+          ref={props.textarea}
+          aria-label={`ค่า ${column.name}`}
+          rows={1}
+          spellCheck={false}
+          readOnly={!onEdit}
+          value={live ? draft : shown}
+          placeholder={value === null ? (props.hint ?? 'NULL') : 'ข้อความว่าง'}
+          // As in a cell, erasing what was typed gives back NULL or DEFAULT.
+          onChange={(e) => {
+            setDraft(e.target.value);
+            onEdit!(e.target.value === '' && loaded == null ? loaded : toValue(e.target.value));
+          }}
+        />
+      )}
+      {mixed && props.onEdit && <p className="muted">มี \r ปนกับ \n แก้ผ่าน SQL แทน</p>}
+    </div>
   );
 }

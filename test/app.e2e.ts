@@ -219,6 +219,21 @@ test('edits JSON in the inspector, and a conflict keeps the pending edits', asyn
   expect(await value.inputValue()).toBe('{\n  "n": 4,\n  "lang": "th"\n}');
   await value.fill('{"n": 5}');
   await shot('edit-light');
+  // Nothing in the bottom bar is cut off, down to the smallest window.
+  const resize = (width: number, height: number) =>
+    app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), [width, height] as [number, number]);
+  const barFits = () =>
+    page.locator('footer.bar:visible').evaluate((bar) => {
+      const edge = bar.getBoundingClientRect().right;
+      return bar.scrollWidth <= bar.clientWidth && [...bar.querySelectorAll('button')].every((b) => b.getBoundingClientRect().right <= edge);
+    });
+  expect(await barFits()).toBe(true);
+  await resize(820, 520);
+  await page.waitForFunction(() => innerWidth <= 820);
+  expect(await barFits()).toBe(true);
+  await shot('edit-narrow');
+  await resize(1280, 820);
+  await page.waitForFunction(() => innerWidth >= 1200);
   await db.query(`update shop.users set meta = '{"n": 99}' where id = 4`);
   await menu('commit');
   await page.getByText(/ถูกแก้จากที่อื่น \(meta\)/).waitFor();
@@ -236,7 +251,65 @@ test('edits JSON in the inspector, and a conflict keeps the pending edits', asyn
   await cell('{"n": 99}').waitFor();
 });
 
+test('shows and edits every column of the selected row, and the pane can be closed', async () => {
+  const pane = page.getByRole('complementary', { name: 'รายละเอียดแถว' }).locator('visible=true');
+  const field = (name: string) => pane.getByLabel(`ค่า ${name}`, { exact: true });
+  await cell('demo_5').click();
+  expect(await pane.locator('header b').allTextContents()).toEqual(['id', 'username', 'status', 'balance', 'meta', 'created_at', 'enabled']);
+  expect(await Promise.all(['id', 'username', 'balance', 'enabled'].map((n) => field(n).inputValue()))).toEqual(['5', 'demo_5', '6.25', 't']);
+  // Typing in a field of another column edits that column of the same row, not the selected cell.
+  await field('status').fill('paused');
+  await field('enabled').selectOption('f');
+  await shot('details');
+  const shade = (n: number) => page.locator('.tr.current:visible .td').nth(n).evaluate((td) => getComputedStyle(td).backgroundColor);
+  expect(await shade(2)).not.toBe(await shade(1));
+  expect(await page.locator('.pending').textContent()).toContain('1');
+  await menu('commit');
+  await page.getByText('Commit แล้ว 1 รายการ').waitFor();
+  expect(await one(`select concat_ws('|', username, status, enabled) from shop.users where id = 5`)).toBe('demo_5|paused|f');
+  // An open cell editor closes instead of following the focus to another column.
+  await cell('demo_6').dblclick();
+  await field('status').click();
+  expect(await page.getByLabel('แก้ค่า').count()).toBe(0);
+  await page.keyboard.insertText('X');
+  expect(await field('status').inputValue()).toContain('X');
+  await field('status').fill('active');
+  expect(await page.locator('.pending').count()).toBe(0);
+  // Also when the focus goes to the field of the same column.
+  await cell('demo_6').dblclick();
+  await field('username').click();
+  expect(await page.getByLabel('แก้ค่า').count()).toBe(0);
+  // Typing and erasing leaves NULL alone; an empty string has to be asked for.
+  await field('meta').fill('{}');
+  await field('meta').fill('');
+  expect(await page.locator('.pending').count()).toBe(0);
+  await pane.getByRole('button', { name: 'Set empty meta' }).click();
+  expect(await page.locator('.pending').count()).toBe(1);
+  await pane.getByRole('button', { name: 'Set NULL meta' }).click();
+  expect(await page.locator('.pending').count()).toBe(0);
+  // A new row can go back to its defaults, which is not the same as NULL.
+  await button('Row').click();
+  await page.locator('.tr.new [role=gridcell]').nth(1).click();
+  await field('username').fill('fresh');
+  await field('status').fill('x');
+  await field('status').fill('');
+  await field('enabled').selectOption('f');
+  await field('enabled').selectOption('default');
+  await menu('commit');
+  await page.waitForFunction(() => !document.querySelector('.pending'));
+  expect(await one(`select concat_ws('|', status, enabled) from shop.users where username = 'fresh'`)).toBe('active|t');
+  await db.query(`delete from shop.users where username = 'fresh'`);
+  await button('รายละเอียดแถว').click();
+  await pane.waitFor({ state: 'detached' });
+  await menu('details');
+  await pane.waitFor();
+  await menu('details');
+  await pane.waitFor({ state: 'detached' });
+  expect(JSON.parse(readFileSync(join(data, 'state.json'), 'utf8')).details).toBe(false);
+});
+
 test('an open cell editor never writes to another row or loses text', async () => {
+  await menu('details');
   await button('odd').click();
   await cell('n2').click();
   await page.keyboard.press('Delete');
@@ -280,8 +353,12 @@ test('an open cell editor never writes to another row or loses text', async () =
 });
 
 test('multi-line values keep their line breaks', async () => {
+  // The pane they are edited in opens by itself.
+  await menu('details');
+  await page.getByLabel('ค่า note').locator('visible=true').waitFor({ state: 'detached' });
   await cell('line1 line2').dblclick();
   const value = page.getByLabel('ค่า note').locator('visible=true');
+  await value.waitFor();
   expect(await value.evaluate((el) => el === document.activeElement)).toBe(true);
   await value.press('Meta+ArrowDown');
   await page.keyboard.insertText('!');

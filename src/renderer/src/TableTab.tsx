@@ -421,14 +421,14 @@ export function TableTab(props: IProps) {
           {notice}
         </span>
         {editCount > 0 && (
-          <>
+          <span className="edit-actions">
             <span className="pending">แก้ค้าง {editCount}</span>
             <button onClick={() => setEdits(NO_EDITS)}>Discard</button>
             <button onClick={() => setPreview(true)}>Preview SQL</button>
             <button className="primary" disabled={busy} title="Cmd+S" onClick={() => void commit()}>
               Commit
             </button>
-          </>
+          </span>
         )}
       </footer>
       {preview && (

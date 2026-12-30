@@ -30,6 +30,7 @@ export class Store {
     themeId: 'system',
     ui: 'glass',
     reflection: true,
+    details: true,
     savedQueries: [],
     history: [],
     secrets: {},
@@ -65,8 +66,8 @@ export class Store {
   }
 
   state(): IAppState {
-    const { connections, groups, themes, themeId, ui, reflection, savedQueries } = this.data;
-    return { connections, groups, themes, themeId, ui, reflection, savedQueries };
+    const { connections, groups, themes, themeId, ui, reflection, details, savedQueries } = this.data;
+    return { connections, groups, themes, themeId, ui, reflection, details, savedQueries };
   }
 
   connection(id: string): IConnection {
@@ -141,6 +142,7 @@ export class Store {
   setTheme = (themeId: string) => this.save({ themeId });
   setUi = (ui: TUiStyle) => this.save({ ui });
   setReflection = (reflection: boolean) => this.save({ reflection });
+  setDetails = (details: boolean) => this.save({ details });
   saveTheme = (theme: ITheme) => this.save({ themes: upsert(this.data.themes, theme), themeId: theme.id });
   deleteTheme = (id: string) =>
     this.save({

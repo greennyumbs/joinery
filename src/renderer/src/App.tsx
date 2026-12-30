@@ -1,10 +1,11 @@
-import { IconCode, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { IconCode, IconLayoutSidebarRight, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { relation as sqlName } from '../../shared/sql';
 import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
 import { ActivityDialog } from './ActivityDialog';
 import { api, messageOf } from './api';
 import { BackupDialog, RestoreDialog } from './BackupDialogs';
+import { DetailsContext } from './DataGrid';
 import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
 import { ImportDialog } from './ImportDialog';
 import { QueryTab } from './QueryTab';
@@ -234,6 +235,10 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     }
   };
 
+  const details = useMemo(
+    () => ({ open: state.details, set: (on: boolean) => void api.setDetails(on).then(setState, (e) => setError(messageOf(e))) }),
+    [state.details, setState],
+  );
   const addConnection = () => setDialog({ kind: 'connection', connection: newConnection(connection?.groupId), isNew: true });
 
   useMenu(true, {
@@ -245,6 +250,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
       else setError('Connection นี้เป็น read-only กดปุ่ม Read-only ด้านบนเพื่อปลดล็อกก่อน');
     },
     activity: () => connection && session?.status === 'open' && setDialog({ kind: 'activity', connection }),
+    details: () => details.set(!details.open),
     'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
     'close-tab': () => activeTab && void closeTab(activeTab),
@@ -285,6 +291,15 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             </button>
             <button className="primary" onClick={() => newQuery()}>
               <IconCode size={14} /> SQL
+            </button>
+            <button
+              className="icon"
+              aria-label="รายละเอียดแถว"
+              aria-pressed={details.open}
+              title="รายละเอียดแถว (Option+Cmd+0)"
+              onClick={() => details.set(!details.open)}
+            >
+              <IconLayoutSidebarRight size={16} />
             </button>
           </>
         )}
@@ -365,7 +380,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
           );
           return (
             <TabBoundary key={'relation' in t ? `${t.id}:${restores[t.connectionId] ?? 0}` : t.id} active={shared.active}>
-              {body}
+              <DetailsContext value={details}>{body}</DetailsContext>
             </TabBoundary>
           );
         })}

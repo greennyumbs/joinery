@@ -108,12 +108,13 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .unsaved { width: 7px; height: 7px; border-radius: 50%; background: #d98a00; }
 .tab-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
-.bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); flex: none; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); flex: none; }
 .bar.top { border-top: 0; border-bottom: 1px solid var(--line); }
 .bar select { padding: 2px 4px; }
 .segmented { display: flex; }
 .segmented button:first-child { border-radius: 6px 0 0 6px; }
 .segmented button:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+.edit-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .exports { display: inline-flex; align-items: center; gap: 4px; color: var(--mut); }
 .exports button { padding: 1px 7px; font-size: 12px; }
 .filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex: none; }
@@ -147,11 +148,20 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .td.null { color: var(--mut); font-style: italic; }
 .td.active { outline: 2px solid var(--ac); outline-offset: -2px; }
 input.cell-input { border-radius: 0; border: 0; padding: 0 8px; font: inherit; outline: 2px solid var(--ac); outline-offset: -2px; }
-.inspector { width: 260px; flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px; border-left: 1px solid var(--line); background: var(--side); }
-.inspector header { display: flex; justify-content: space-between; gap: 8px; }
-.inspector header * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inspector textarea { flex: 1; resize: none; font: 12px/1.5 var(--mono); }
-.inspector footer { display: flex; gap: 8px; }
+.inspector { width: 260px; flex: none; overflow: hidden auto; padding: 6px 0; border-left: 1px solid var(--line); background: var(--side); }
+.inspector > p { padding: 10px; }
+.field { padding: 5px 10px 7px; }
+.field.active { background: color-mix(in srgb, var(--tx) 6%, transparent); }
+.field header { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.field header :is(b, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field header span { flex: 1; font-size: 11px; }
+.field header svg { flex: none; }
+.field header button { flex: none; opacity: 0; font-size: 11px; }
+.field:is(:hover, :focus-within, .active) header button { opacity: 1; }
+.field :is(textarea, select) { display: block; width: 100%; font: 12px/1.5 var(--mono); }
+.field textarea { field-sizing: content; max-height: 40vh; resize: none; }
+.field ::placeholder { color: var(--mut); opacity: 1; }
+.field.edited :is(textarea, select) { background: var(--edit); color: var(--edit-tx); }
 
 .structure { flex: 1; overflow: auto; padding: 0 16px 16px; user-select: text; }
 .structure table { border-collapse: collapse; font: 12px/1.6 var(--mono); }

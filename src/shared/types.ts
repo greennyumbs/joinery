@@ -70,6 +70,8 @@ export interface IAppState {
   ui: TUiStyle;
   /** The diagonal reflection of the Glass UI. */
   reflection: boolean;
+  /** Whether the pane with every column of the selected row is open. */
+  details: boolean;
   savedQueries: ISavedQuery[];
 }
 
@@ -276,6 +278,7 @@ export interface IApi {
   setTheme(themeId: string): Promise<IAppState>;
   setUi(ui: TUiStyle): Promise<IAppState>;
   setReflection(on: boolean): Promise<IAppState>;
+  setDetails(on: boolean): Promise<IAppState>;
   saveTheme(theme: ITheme): Promise<IAppState>;
   deleteTheme(id: string): Promise<IAppState>;
   saveQuery(query: ISavedQuery): Promise<IAppState>;
@@ -340,6 +343,7 @@ export type TMenuAction =
   | 'new-query'
   | 'close-tab'
   | 'quick-open'
+  | 'details'
   | 'refresh'
   | 'commit'
   | 'new-connection'
