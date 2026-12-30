@@ -83,9 +83,10 @@ beforeAll(async () => {
   await db.connect();
   await db.query(`drop schema public; create schema shop;
     create table shop.users (id bigserial primary key, username text not null, status text default 'active',
-      balance numeric(14,2) not null default 0, meta jsonb, created_at timestamptz not null default now());
-    insert into shop.users (username, balance, meta) select 'demo_' || g, g * 1.25,
-      case when g % 3 = 0 then null else jsonb_build_object('lang', 'th', 'n', g) end from generate_series(1, 1000) g;
+      balance numeric(14,2) not null default 0, meta jsonb, created_at timestamptz not null default now(),
+      enabled bool default true);
+    insert into shop.users (username, balance, meta, enabled) select 'demo_' || g, g * 1.25,
+      case when g % 3 = 0 then null else jsonb_build_object('lang', 'th', 'n', g) end, g % 4 <> 0 from generate_series(1, 1000) g;
     create table shop.odd (id int primary key, note text, "constructor" text);
     insert into shop.odd select g * 10, 'n' || g, 'c' from generate_series(1, 9) g;
     update shop.odd set note = E'line1\\nline2' where id = 90;
@@ -153,6 +154,12 @@ test('browses, sorts, filters and counts', async () => {
   await button('dev').click();
   await button('users').click();
   await cell('demo_1').waitFor();
+  // A boolean is a mark, and every other row is shaded.
+  const marks = page.locator('.tr:visible [role=gridcell]:last-child').getByRole('img');
+  expect(await marks.evaluateAll((all) => all.slice(0, 4).map((m) => m.getAttribute('aria-label')))).toEqual(['true', 'true', 'true', 'false']);
+  const shades = await page.locator('.tr:visible .gutter + .td').evaluateAll((all) => all.slice(0, 3).map((td) => getComputedStyle(td).backgroundColor));
+  expect(shades[0]).toBe(shades[2]);
+  expect(shades[0]).not.toBe(shades[1]);
   await shot('table-light');
   await button('หน้าถัดไป').click();
   await cell('demo_301').waitFor();

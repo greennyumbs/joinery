@@ -1,8 +1,8 @@
-import { IconArrowDown, IconArrowUp, IconArrowUpRight, IconCopy, IconKey } from '@tabler/icons-react';
+import { IconArrowDown, IconArrowUp, IconArrowUpRight, IconCheck, IconCopy, IconKey, IconX } from '@tabler/icons-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { formatJson } from '../../shared/json';
-import { exporter, toTsv } from '../../shared/export';
+import { exporter, readBool, toTsv } from '../../shared/export';
 import type { ISort, TCell, TExportFormat, TRow } from '../../shared/types';
 import { api } from './api';
 import { popup, type TMenuItem } from './ui';
@@ -287,7 +287,7 @@ export function DataGrid(props: IProps) {
               role="row"
               aria-rowindex={r + 1}
               aria-selected={picked.has(r)}
-              className={`tr ${props.rowClass?.(r) ?? ''} ${picked.has(r) ? 'picked' : cell?.r === r ? 'current' : ''}`}
+              className={`tr ${r % 2 ? 'odd' : ''} ${props.rowClass?.(r) ?? ''} ${picked.has(r) ? 'picked' : cell?.r === r ? 'current' : ''}`}
               style={{ transform: `translateY(${start}px)`, height: ROW_HEIGHT }}
             >
               <span
@@ -330,7 +330,7 @@ export function DataGrid(props: IProps) {
                     onContextMenu={(e) => openMenu(e, r, c)}
                     onDoubleClick={() => startEdit(r, c)}
                   >
-                    {hint ?? (value === null ? 'NULL' : value.slice(0, 300).replace(/\s+/g, ' '))}
+                    {hint ?? (value === null ? 'NULL' : <Shown value={value} oid={columns[c].oid} />)}
                     {link && (
                       <button className="follow" tabIndex={-1} aria-label={link.label} title={link.label} onClick={link.open}>
                         <IconArrowUpRight size={13} />
@@ -354,6 +354,12 @@ export function DataGrid(props: IProps) {
       )}
     </div>
   );
+}
+
+function Shown({ value, oid }: { value: string; oid: number }) {
+  const bool = readBool(value, oid);
+  if (bool === undefined) return value.slice(0, 300).replace(/\s+/g, ' ');
+  return bool ? <IconCheck className="yes" size={15} role="img" aria-label="true" /> : <IconX className="no" size={15} role="img" aria-label="false" />;
 }
 
 const clamp = (n: number, length: number) => Math.max(0, Math.min(length - 1, n));

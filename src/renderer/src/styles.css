@@ -12,6 +12,7 @@
   --good-tx: #135c33;
   --str: #1c6b45;
   --num: #1d58a8;
+  --band: 3%;
   --sel: color-mix(in srgb, var(--ac) 13%, var(--bg));
   --ac-tx: color-mix(in srgb, var(--ac) 82%, var(--tx));
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
@@ -31,6 +32,7 @@
   --good-tx: #9be3b6;
   --str: #86d3a4;
   --num: #8ebcff;
+  --band: 5%;
   --sel: color-mix(in srgb, var(--ac) 28%, var(--bg));
   --ac-tx: color-mix(in srgb, var(--ac) 50%, var(--tx));
   color-scheme: dark;
@@ -129,6 +131,10 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .gutter { position: sticky; left: 0; z-index: 1; flex: none; padding-right: 8px; text-align: right; color: var(--mut); background: var(--side); border-right: 1px solid var(--line); }
 .tr { position: absolute; inset: 0 auto auto 0; display: flex; }
 .td { flex: none; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: pre; border: solid var(--line); border-width: 0 1px 1px 0; }
+.tr:where(.odd) .td { background: color-mix(in srgb, var(--tx) var(--band), transparent); }
+.td :is(.yes, .no) { vertical-align: middle; }
+.td .yes { color: var(--good-tx); }
+.td .no { color: var(--mut); }
 .tr.current .td { background: var(--sel); }
 .tr.picked .td { background: color-mix(in srgb, var(--ac) 24%, var(--bg)); }
 .tr .gutter { cursor: default; }

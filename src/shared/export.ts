@@ -6,19 +6,24 @@ const csvCell = (v: TCell) => {
   return v === '' || /[",\t\r\n]/.test(v) ? `"${v.replaceAll('"', '""')}"` : v;
 };
 
-const BOOL = 16;
+/** An edited cell holds what was typed, so it may be `true`; undefined when it is no clear true or false. */
+export function readBool(v: TCell, oid: number): boolean | undefined {
+  if (oid !== 16 || v === null) return undefined;
+  return /^(t|true)$/i.test(v) ? true : /^(f|false)$/i.test(v) ? false : undefined;
+}
+
 const JSON_TYPES = new Set([114, 3802]);
 const NUMBERS = new Set([21, 23, 700, 701]);
 const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?(e[+-]?\d+)?$/i;
 
 /**
  * int8 and numeric stay strings: a JSON number would lose digits in most readers.
- * An edited cell holds what was typed, so it may be `true` for a bool or no number at all.
+ * An edited cell may hold no number at all.
  */
 function jsonCell(v: TCell, oid: number): string {
   if (v === null) return 'null';
-  if (oid === BOOL && /^(t|true)$/i.test(v)) return 'true';
-  if (oid === BOOL && /^(f|false)$/i.test(v)) return 'false';
+  const bool = readBool(v, oid);
+  if (bool !== undefined) return String(bool);
   if (JSON_TYPES.has(oid)) return v;
   if (NUMBERS.has(oid) && JSON_NUMBER.test(v)) return v;
   return JSON.stringify(v);

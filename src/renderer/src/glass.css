@@ -147,10 +147,8 @@
   /* Clear until rows or cells pass underneath, which would show through. */
   & .grid-head { animation: fill linear both; animation-timeline: --down; animation-range: 0 1px; }
   & .gutter { border-color: transparent; font-size: 11px; animation: fill linear both; animation-timeline: --across; animation-range: 0 1px; }
-  & .th { border-color: transparent; }
   & .th button, & .th button:disabled { font-family: var(--ui); font-size: 12.5px; }
-  & .td { border-width: 0 0 1px; border-color: var(--line); }
-  & .tr:where(:hover) .td { background: color-mix(in srgb, var(--tx) 4%, transparent); }
+  & .tr:where(:hover) .td { background: color-mix(in srgb, var(--tx) 7%, transparent); }
   & .tr.current .td { background: color-mix(in srgb, var(--tx) 10%, transparent); }
   & .tr.picked .td { background: color-mix(in srgb, var(--tx) 17%, transparent); }
   & .follow { background: var(--picked); box-shadow: none; }
