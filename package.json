@@ -1,9 +1,10 @@
 {
   "name": "joinery",
   "productName": "Joinery",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "Desktop PostgreSQL client",
-  "author": "joinery",
+  "author": "greennyumbs",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -19,7 +20,8 @@
   "build": {
     "appId": "local.pgclient.app",
     "files": [
-      "out/**"
+      "out/**",
+      "LICENSE"
     ],
     "directories": {
       "output": "dist/${version}"

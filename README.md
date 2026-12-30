@@ -3,6 +3,12 @@
 A desktop PostgreSQL client for macOS: grouped connections, table browsing and editing, a SQL editor, and themes.
 Needs PostgreSQL 12 or later.
 
+## Install
+
+Download the `.dmg` from [Releases](https://github.com/greennyumbs/joinery/releases/latest) and drag Joinery to Applications. It needs macOS 12 or later on Apple silicon.
+
+The app is not signed by Apple, so macOS blocks the first launch. Open System Settings → Privacy & Security, scroll down and click "Open Anyway".
+
 ## Commands
 
 | Command | What it does |
@@ -41,3 +47,7 @@ Needs PostgreSQL 12 or later.
 - The app was called PG Client up to 0.3.1 and GamblePlus up to 0.5.0. Its data folder and Keychain entry keep the first name.
 - Data lives in `~/Library/Application Support/PG Client/state.json`. Passwords in it are encrypted with a Keychain key. SQL containing the word "password" is left out of history, and encrypted when it is kept as an unsaved draft.
 - The build is ad-hoc signed. macOS may ask for Keychain access again after you install a new build.
+
+## License
+
+[MIT](LICENSE)
