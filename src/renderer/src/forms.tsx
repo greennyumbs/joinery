@@ -1,3 +1,4 @@
+import { IconX } from '@tabler/icons-react';
 import { useRef, useState, type FormEvent } from 'react';
 import { needsReconnect } from '../../shared/connection';
 import type { IAppState, IConnection, IGroup, ISecrets, ISshConfig, ITheme, TEnv, TSslMode } from '../../shared/types';
@@ -48,6 +49,8 @@ export function ConnectionForm(props: {
   const [conn, setConn] = useState(props.initial);
   const [secrets, setSecrets] = useState<ISecrets>({});
   const [url, setUrl] = useState('');
+  /** A group typed here; it is created when the connection is saved. */
+  const [newGroup, setNewGroup] = useState<IGroup | null>(null);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (patch: Partial<IConnection>) => setConn((c) => ({ ...c, ...patch }));
@@ -91,7 +94,14 @@ export function ConnectionForm(props: {
     void guard(async () => {
       const reconnect = needsReconnect(props.initial, clean(), secrets);
       if (reconnect && !(await props.confirmDisconnect())) return;
-      props.onDone(await api.saveConnection(clean(), secrets), reconnect);
+      const saved = clean();
+      if (newGroup) {
+        const name = newGroup.name.trim();
+        const group = props.groups.find((g) => g.name === name) ?? { ...newGroup, name };
+        if (group.id === newGroup.id) await api.saveGroup(group);
+        saved.groupId = group.id;
+      }
+      props.onDone(await api.saveConnection(saved, secrets), reconnect);
     });
   };
 
@@ -122,17 +132,40 @@ export function ConnectionForm(props: {
           ชื่อ
           <input autoFocus value={conn.name} onChange={(e) => set({ name: e.target.value })} />
         </label>
-        <label>
-          Group
-          <select value={conn.groupId ?? ''} onChange={(e) => set({ groupId: e.target.value || null })}>
-            <option value="">ไม่มี</option>
-            {props.groups.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {newGroup ? (
+          <div className="file">
+            <label>
+              Group ใหม่
+              <input
+                autoFocus
+                required
+                pattern=".*\S.*"
+                title="ใส่ชื่อ group"
+                value={newGroup.name}
+                onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })}
+              />
+            </label>
+            <button type="button" className="icon" aria-label="กลับไปเลือก group เดิม" title="กลับไปเลือก group เดิม" onClick={() => setNewGroup(null)}>
+              <IconX size={14} />
+            </button>
+          </div>
+        ) : (
+          <label>
+            Group
+            <select
+              value={conn.groupId ?? ''}
+              onChange={(e) => (e.target.value === 'new' ? setNewGroup({ id: crypto.randomUUID(), name: '' }) : set({ groupId: e.target.value || null }))}
+            >
+              <option value="">ไม่มี</option>
+              {props.groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+              <option value="new">+ สร้าง group ใหม่…</option>
+            </select>
+          </label>
+        )}
         <label>
           Environment
           <select
@@ -148,7 +181,7 @@ export function ConnectionForm(props: {
             <option>production</option>
           </select>
         </label>
-        <ColorTray value={conn.color} onChange={(color) => set({ color })} />
+        <ColorTray label="สี" value={conn.color} onChange={(color) => set({ color })} />
         <label>
           Host
           <input required value={conn.host} onChange={(e) => set({ host: e.target.value.trim() })} />
@@ -279,16 +312,29 @@ export function ConnectionForm(props: {
   );
 }
 
-function ColorTray({ value, onChange }: { value: string; onChange: (color: string) => void }) {
-  // A colour from a pasted URL or an older version stays on offer after another one is tried.
+/** With `custom` the last swatch opens a colour picker. */
+function ColorTray({ label, value, custom, onChange }: { label: string; value: string; custom?: boolean; onChange: (color: string) => void }) {
+  // A colour that is not in the tray (picked, pasted in a URL, from an older version) stays on offer after another one is tried.
   const other = useRef<string>(undefined);
   if (!Object.values(COLORS).includes(value)) other.current = value;
   return (
     <fieldset className="full colors">
-      <legend>สี</legend>
-      {Object.entries({ ...COLORS, ...(other.current && { สีเดิม: other.current }) }).map(([name, color]) => (
+      <legend>{label}</legend>
+      {Object.entries({ ...COLORS, ...(!custom && other.current && { สีเดิม: other.current }) }).map(([name, color]) => (
         <input key={name} type="radio" name="color" aria-label={name} title={name} style={{ background: color }} checked={color === value} onChange={() => onChange(color)} />
       ))}
+      {custom && (
+        <input
+          type="color"
+          aria-label="เลือกสีเอง"
+          title="เลือกสีเอง"
+          className={`${other.current ? 'set' : ''} ${other.current === value ? 'on' : ''}`}
+          value={other.current ?? value}
+          // Picking the same colour again sends no change event, so the click itself selects it.
+          onClick={() => other.current && onChange(other.current)}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
     </fieldset>
   );
 }
@@ -342,7 +388,7 @@ export function GroupForm(props: {
 
 export function ThemePicker(props: { state: IAppState; onChange: (state: IAppState) => void; onClose: () => void }) {
   const { themeId, themes } = props.state;
-  const [draft, setDraft] = useState<Omit<ITheme, 'id'>>({ name: '', mode: 'dark', accent: '#e0457b' });
+  const [draft, setDraft] = useState<Omit<ITheme, 'id'>>({ name: '', mode: 'dark', accent: COLORS.ชมพู });
   const option = (theme: ITheme, custom: boolean) => (
     <div key={theme.id} className="theme">
       <button aria-pressed={themeId === theme.id} onClick={() => void api.setTheme(theme.id).then(props.onChange)}>
@@ -404,10 +450,7 @@ export function ThemePicker(props: { state: IAppState; onChange: (state: IAppSta
             <option value="dark">ดำ</option>
           </select>
         </label>
-        <label>
-          สีหลัก
-          <input type="color" value={draft.accent} onChange={(e) => setDraft({ ...draft, accent: e.target.value })} />
-        </label>
+        <ColorTray custom label="สีหลัก" value={draft.accent} onChange={(accent) => setDraft({ ...draft, accent })} />
         <footer className="full">
           <span className="grow" />
           <button className="primary">บันทึกและใช้</button>

@@ -131,6 +131,50 @@ test('groups connections and opens several at once', async () => {
   await page.waitForFunction(() => document.querySelectorAll('.connections > div')[0].querySelectorAll('.nested').length === 1);
 });
 
+test('creates a group from the connection form', async () => {
+  const groups = () => page.locator('.connections [aria-expanded]').allTextContents();
+  const form = page.getByRole('dialog');
+  const pickNew = async () => {
+    await form.getByLabel('Group').click();
+    await page.getByRole('option', { name: 'สร้าง group ใหม่' }).click();
+  };
+  const save = async (group: string, name: string) => {
+    await menu('new-connection');
+    await form.getByLabel('ชื่อ', { exact: true }).fill(name);
+    await pickNew();
+    // The field takes the focus, so the name can be typed at once.
+    await page.waitForFunction(() => document.activeElement?.closest('label')?.textContent?.includes('Group ใหม่'));
+    await page.keyboard.insertText(group);
+    if (name === 'one') await shot('group-new');
+    await button('Save').click();
+    await form.waitFor({ state: 'detached' });
+  };
+  // Backing out, or leaving the name blank, creates nothing.
+  await menu('new-connection');
+  await pickNew();
+  await form.getByLabel('Group ใหม่').fill('  ');
+  await button('Save').click();
+  expect(await form.locator('input:invalid').count()).toBe(1);
+  await button('กลับไปเลือก group เดิม').click();
+  await page.keyboard.press('Escape');
+  await form.waitFor({ state: 'detached' });
+  expect(await groups()).toEqual(['Local', 'Production']);
+  await save(' Team A ', 'one');
+  // One without a group must not look like a member of the group above it.
+  await menu('new-connection');
+  await form.getByLabel('ชื่อ', { exact: true }).fill('loose');
+  await form.getByLabel('Group').selectOption('');
+  await button('Save').click();
+  await form.waitFor({ state: 'detached' });
+  const left = (name: string) => button(name).locator('.dot').evaluate((el) => el.getBoundingClientRect().left);
+  expect(await left('one')).toBeGreaterThan((await left('loose')) + 10);
+  await shot('groups');
+  // The same name again means the same group.
+  await save('Team A', 'two');
+  expect(await groups()).toEqual(['Local', 'Production', 'Team A']);
+  expect(await page.locator('.connections > div').nth(2).locator('.nested').allTextContents()).toEqual(['one', 'two']);
+});
+
 test('fills the form from a pasted TablePlus SSH URL', async () => {
   await menu('new-connection');
   const form = page.getByRole('dialog');
@@ -740,6 +784,20 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   await page.waitForFunction(() => document.documentElement.dataset.ui === 'classic');
   expect(await font()).toBe('system-ui, sans-serif');
   await page.getByLabel('ชื่อ theme ใหม่').fill('ชมพู');
+  const tray = page.getByRole('group', { name: 'สีหลัก' });
+  const own = tray.getByLabel('เลือกสีเอง');
+  expect(await tray.getByRole('radio').count()).toBe(12);
+  expect(await tray.getByRole('radio', { name: 'ชมพู' }).isChecked()).toBe(true);
+  await shot('theme-tray');
+  await own.fill('#e0457b');
+  expect(await tray.getByRole('radio', { checked: true }).count()).toBe(0);
+  await shot('theme-tray-own');
+  // The picked colour survives trying another one; the click is kept from opening the system picker.
+  await tray.getByRole('radio', { name: 'คราม' }).click();
+  expect(await own.inputValue()).toBe('#e0457b');
+  await own.evaluate((el) => el.addEventListener('click', (e) => e.preventDefault()));
+  await own.click();
+  expect(await tray.getByRole('radio', { checked: true }).count()).toBe(0);
   await button('บันทึกและใช้').click();
   await button('ชมพู').waitFor();
   expect(await page.evaluate(() => document.documentElement.style.getPropertyValue('--ac'))).toBe('#e0457b');

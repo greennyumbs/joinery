@@ -68,7 +68,7 @@ export function Sidebar(props: IProps) {
     return (
       <div
         key={c.id}
-        className={`row nested ${current === c.id ? 'selected' : ''} ${over === c.id ? 'over' : ''}`}
+        className={`row ${groupOf(c) ? 'nested' : ''} ${current === c.id ? 'selected' : ''} ${over === c.id ? 'over' : ''}`}
         draggable
         onContextMenu={() => props.onConnectionMenu(c)}
         onDragStart={(e) => e.dataTransfer.setData(DRAG, c.id)}
@@ -129,11 +129,11 @@ export function Sidebar(props: IProps) {
                   <IconPencil size={13} />
                 </button>
               </div>
-              {open && items.map(connection)}
+              {open && items.length > 0 && <div className="members">{items.map(connection)}</div>}
             </div>
           );
         })}
-        {found.filter((c) => !groupOf(c)).map(connection)}
+        <div className="loose">{found.filter((c) => !groupOf(c)).map(connection)}</div>
       </div>
       {current && sessions[current]?.status === 'open' && (
         <div className="relations">
