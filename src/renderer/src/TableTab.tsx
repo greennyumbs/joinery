@@ -9,6 +9,7 @@ import {
   IconUpload,
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { tr } from '../../shared/i18n';
 import { insertRow, literal, previewWrites } from '../../shared/sql';
 import {
   FILTER_OPS,
@@ -93,7 +94,7 @@ export function TableTab(props: IProps) {
   /** Edits point at rows by index, so they never survive a reload. */
   const load = async (over: Partial<ITableQuery> = {}): Promise<boolean> => {
     if (committing.current) return false;
-    if (editCount && !(await api.confirm('ทิ้งการแก้?', `มี ${editCount} รายการที่ยังไม่ commit`, 'ทิ้งการแก้'))) {
+    if (editCount && !(await api.confirm(tr('ทิ้งการแก้?', 'Discard edits?'), tr(`มี ${editCount} รายการที่ยังไม่ commit`, `Not committed yet: ${editCount}`), tr('ทิ้งการแก้', 'Discard Edits')))) {
       return false;
     }
     return reload(over);
@@ -134,9 +135,9 @@ export function TableTab(props: IProps) {
   useEffect(() => {
     if (!imported) return;
     setCount(null);
-    const text = `Import แล้ว ${imported.rows.toLocaleString()} rows`;
+    const text = tr(`Import แล้ว ${imported.rows.toLocaleString()} rows`, `Imported ${imported.rows.toLocaleString()} rows`);
     // A reload would drop the pending edits.
-    setNotice(editCount ? `${text} กด Refresh เพื่อดู` : text);
+    setNotice(editCount ? tr(`${text} กด Refresh เพื่อดู`, `${text}. Press Refresh to see them`) : text);
     if (!editCount) void reload();
   }, [imported]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -144,9 +145,9 @@ export function TableTab(props: IProps) {
   const editable = writable && kind === 'table' && primaryKey.length > 0 && !busy;
   const whyNot =
     kind !== 'table'
-      ? 'แก้ได้เฉพาะ table'
+      ? tr('แก้ได้เฉพาะ table', 'Only tables can be edited')
       : structure && !primaryKey.length
-        ? 'ไม่มี primary key จึงแก้ไม่ได้'
+        ? tr('ไม่มี primary key จึงแก้ไม่ได้', 'Cannot be edited without a primary key')
         : !writable
           ? 'Read-only'
           : null;
@@ -211,7 +212,7 @@ export function TableTab(props: IProps) {
         // A key with a NULL part refers to nothing.
         if (!open || values.some((v) => v == null)) return [];
         const target = key.targets.map((column, i) => ({ column, op: '=' as const, value: values[i]! }));
-        return [{ label: `เปิด row ใน ${key.table}`, open: () => open(target) }];
+        return [{ label: tr(`เปิด row ใน ${key.table}`, `Open Row in ${key.table}`), open: () => open(target) }];
       });
 
   const addFilter = (filter: IFilter) => {
@@ -222,7 +223,7 @@ export function TableTab(props: IProps) {
     const [column, value] = [page!.columns[c], rows[r][c]];
     return [
       {
-        label: 'Filter ด้วยค่านี้',
+        label: tr('Filter ด้วยค่านี้', 'Filter by This Value'),
         disabled: isDefault(r, c),
         run: () => addFilter(value === null ? { column, op: 'is null', value: '' } : { column, op: '=', value }),
       },
@@ -264,7 +265,7 @@ export function TableTab(props: IProps) {
     setError(null);
     try {
       const n = await api.commitChanges(connectionId, changes());
-      setNotice(`Commit แล้ว ${n} รายการ`);
+      setNotice(tr(`Commit แล้ว ${n} รายการ`, `Committed: ${n}`));
       setEdits(NO_EDITS);
       setCount(null);
       await reload();
@@ -277,10 +278,10 @@ export function TableTab(props: IProps) {
   };
 
   const exportAs = async (format: TExportFormat) => {
-    setNotice('กำลัง export…');
+    setNotice(tr('กำลัง export…', 'Exporting…'));
     try {
       const path = await api.exportTable(connectionId, query({}, primaryKey), format);
-      setNotice(path && `บันทึกแล้ว: ${path}`);
+      setNotice(path && tr(`บันทึกแล้ว: ${path}`, `Saved: ${path}`));
     } catch (e) {
       setNotice(null);
       setError(messageOf(e));
@@ -329,7 +330,7 @@ export function TableTab(props: IProps) {
                 <button
                   type="button"
                   className="icon"
-                  aria-label="ลบ filter"
+                  aria-label={tr('ลบ filter', 'Remove filter')}
                   onClick={() => {
                     const rest = filters.filter((_, j) => j !== i);
                     void load({ filters: rest, offset: 0 }).then((ok) => ok && setFilters(rest));
@@ -359,7 +360,7 @@ export function TableTab(props: IProps) {
         page && (
           <DataGrid
             key={page.columns.join('\0')}
-            label={`ข้อมูล ${table}`}
+            label={tr(`ข้อมูล ${table}`, `Data of ${table}`)}
             source={page}
             loadedValue={(r, c) => (r < loaded ? page.rows[r][c] : undefined)}
             columns={columns}
@@ -381,7 +382,7 @@ export function TableTab(props: IProps) {
         <Structure structure={structure} />
       )}
       <footer className="bar">
-        <div className="segmented" role="group" aria-label="มุมมอง">
+        <div className="segmented" role="group" aria-label={tr('มุมมอง', 'View')}>
           <button aria-pressed={view === 'data'} onClick={() => setView('data')}>
             Data
           </button>
@@ -399,16 +400,16 @@ export function TableTab(props: IProps) {
         <button className="icon" aria-label="Refresh" title="Refresh (Cmd+R)" onClick={() => void load()}>
           <IconRefresh size={15} className={busy ? 'spin' : ''} />
         </button>
-        <button className="icon" aria-label="หน้าก่อน" disabled={!offset} onClick={() => void load({ offset: Math.max(0, offset - PAGE) })}>
+        <button className="icon" aria-label={tr('หน้าก่อน', 'Previous page')} disabled={!offset} onClick={() => void load({ offset: Math.max(0, offset - PAGE) })}>
           <IconChevronLeft size={15} />
         </button>
         <span className="muted">
           {loaded ? `${offset + 1}–${offset + loaded}` : 0} /{' '}
-          <button className="link" title="นับจำนวนจริง" onClick={() => void countExactly()}>
+          <button className="link" title={tr('นับจำนวนจริง', 'Count exactly')} onClick={() => void countExactly()}>
             {count ?? estimate}
           </button>
         </span>
-        <button className="icon" aria-label="หน้าถัดไป" disabled={!page?.hasMore} onClick={() => void load({ offset: offset + PAGE })}>
+        <button className="icon" aria-label={tr('หน้าถัดไป', 'Next page')} disabled={!page?.hasMore} onClick={() => void load({ offset: offset + PAGE })}>
           <IconChevronRight size={15} />
         </button>
         <ExportButtons onExport={(f) => void exportAs(f)} />
@@ -422,7 +423,7 @@ export function TableTab(props: IProps) {
         </span>
         {editCount > 0 && (
           <span className="edit-actions">
-            <span className="pending">แก้ค้าง {editCount}</span>
+            <span className="pending">{tr('แก้ค้าง', 'Pending edits:')} {editCount}</span>
             <button onClick={() => setEdits(NO_EDITS)}>Discard</button>
             <button onClick={() => setPreview(true)}>Preview SQL</button>
             <button className="primary" disabled={busy} title="Cmd+S" onClick={() => void commit()}>
@@ -432,10 +433,10 @@ export function TableTab(props: IProps) {
         )}
       </footer>
       {preview && (
-        <Modal wide title="SQL ที่จะรัน" onClose={() => setPreview(false)}>
+        <Modal wide title={tr('SQL ที่จะรัน', 'SQL to run')} onClose={() => setPreview(false)}>
           <pre className="sql-preview">{previewWrites(changes())}</pre>
           <footer>
-            <span className="muted grow">รันใน transaction เดียว</span>
+            <span className="muted grow">{tr('รันใน transaction เดียว', 'Runs in one transaction')}</span>
             <button className="primary" onClick={() => void commit()}>
               Commit
             </button>
@@ -461,7 +462,7 @@ export function ExportButtons({ onExport }: { onExport: (format: TExportFormat) 
 }
 
 function Structure({ structure }: { structure: IStructure | null }) {
-  if (!structure) return <div className="empty">กำลังโหลด…</div>;
+  if (!structure) return <div className="empty">{tr('กำลังโหลด…', 'Loading…')}</div>;
   const list = (title: string, items: { name: string; definition: string }[]) =>
     items.length > 0 && (
       <>

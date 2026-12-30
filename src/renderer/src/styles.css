@@ -176,6 +176,7 @@ input.cell-input { border-radius: 0; border: 0; padding: 0 8px; font: inherit; o
 .field header button { flex: none; opacity: 0; font-size: 11px; }
 .field:is(:hover, :focus-within, .active) header button { opacity: 1; }
 .field :is(textarea, select) { display: block; width: 100%; font: 12px/1.5 var(--mono); }
+.field select { display: flex; }
 .field textarea { field-sizing: content; max-height: 40vh; resize: none; }
 .field ::placeholder { color: var(--mut); opacity: 1; }
 .field.edited :is(textarea, select) { background: var(--edit); color: var(--edit-tx); }
@@ -229,6 +230,8 @@ dialog .restore-options { display: grid; gap: 8px; margin: 14px 0; accent-color:
 .mapping ~ :is(p, pre) { margin-top: 10px; }
 .mapping td:nth-child(2) { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
 .mapping select { width: 100%; }
+dialog .setting { display: flex; align-items: center; justify-content: space-between; }
+.setting select { min-width: 160px; }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
 .fields .full { grid-column: 1 / -1; }
 .fields label { min-width: 0; }

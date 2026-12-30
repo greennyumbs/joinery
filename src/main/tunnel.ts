@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { homedir } from 'node:os';
 import ssh2 from 'ssh2';
+import { tr } from '../shared/i18n';
 import type { ISshConfig } from '../shared/types';
 
 export type TVerifyHost = (host: string, fingerprint: string) => Promise<boolean>;
@@ -21,12 +22,12 @@ const sha256 = (key: Buffer) => `SHA256:${createHash('sha256').update(key).diges
 
 /** Says what was offered, since the server never says why it refused. */
 function refused(ssh: ISshConfig, secret: string | undefined): string {
-  const who = `SSH: ${ssh.host} ไม่ให้ user "${ssh.user}" login`;
-  if (ssh.auth === 'password') return `${who} ด้วย password นี้ (บาง server รับแค่ private key)`;
-  if (ssh.auth === 'agent') return `${who} ด้วย key ใน SSH agent ลองเปลี่ยนเป็น Private key แล้วเลือกไฟล์`;
+  const who = tr(`SSH: ${ssh.host} ไม่ให้ user "${ssh.user}" login`, `SSH: ${ssh.host} refused to log in user "${ssh.user}"`);
+  if (ssh.auth === 'password') return tr(`${who} ด้วย password นี้ (บาง server รับแค่ private key)`, `${who} with this password (some servers accept only a private key)`);
+  if (ssh.auth === 'agent') return tr(`${who} ด้วย key ใน SSH agent ลองเปลี่ยนเป็น Private key แล้วเลือกไฟล์`, `${who} with the keys in the SSH agent. Try Private key and choose the file`);
   const key = ssh2.utils.parseKey(readFileSync(expandHome(ssh.keyPath ?? '')), secret);
   const used = key instanceof Error ? '' : `\n${key.type} ${sha256(key.getPublicSSH())}`;
-  return `${who} ด้วย key ${ssh.keyPath}${used}\nน่าจะเลือก key ผิดไฟล์ หรือ SSH user ไม่ตรง`;
+  return tr(`${who} ด้วย key ${ssh.keyPath}${used}\nน่าจะเลือก key ผิดไฟล์ หรือ SSH user ไม่ตรง`, `${who} with the key ${ssh.keyPath}${used}\nThis is probably the wrong key file, or the wrong SSH user`);
 }
 
 /** Forwards a random loopback port to host:port as seen from the SSH server. */
@@ -42,7 +43,7 @@ export async function openTunnel(
     client
       .once('ready', resolve)
       .on('error', (e) => {
-        if (rejected) return reject(new Error('SSH host key ไม่ได้รับการยืนยัน'));
+        if (rejected) return reject(new Error(tr('SSH host key ไม่ได้รับการยืนยัน', 'The SSH host key was not trusted')));
         reject(new Error(e.level === 'client-authentication' ? refused(ssh, secret) : `SSH: ${e.message}`));
       })
       .once('close', () => reject(new Error('SSH: connection closed')))

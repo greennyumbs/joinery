@@ -11,6 +11,7 @@ import {
   IconTable,
 } from '@tabler/icons-react';
 import { useState, type DragEvent } from 'react';
+import { tr } from '../../shared/i18n';
 import type { IAppState, IConnection, IGroup, IRelation } from '../../shared/types';
 import { api } from './api';
 
@@ -101,8 +102,8 @@ export function Sidebar(props: IProps) {
   );
 
   return (
-    <nav className="sidebar" aria-label="Connections และ tables">
-      <input type="search" aria-label="ค้นหา connection หรือ table" placeholder="ค้นหา" value={search} onChange={(e) => setSearch(e.target.value)} />
+    <nav className="sidebar" aria-label={tr('Connections และ tables', 'Connections and tables')}>
+      <input type="search" aria-label={tr('ค้นหา connection หรือ table', 'Search connections and tables')} placeholder={tr('ค้นหา', 'Search')} value={search} onChange={(e) => setSearch(e.target.value)} />
       <div className="heading">
         <span>Connections</span>
         <button className="icon" aria-label="New group" title="New group" onClick={() => props.onEditGroup(null)}>
@@ -164,7 +165,7 @@ export function Sidebar(props: IProps) {
               </div>
             );
           })}
-          {!relations.length && <p className="muted">ไม่มี table</p>}
+          {!relations.length && <p className="muted">{tr('ไม่มี table', 'No tables')}</p>}
         </div>
       )}
     </nav>

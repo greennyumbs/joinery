@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, safeStorage, type MenuItemConstructorOptions } from 'electron';
+import { setLang, tr } from '../shared/i18n';
 import { needsReconnect } from '../shared/connection';
 import { exporter } from '../shared/export';
 import type { IApi, TExportFormat, TMenuAction, TMenuEntry } from '../shared/types';
@@ -23,7 +24,7 @@ let win: BrowserWindow | null = null;
 let unsaved = 0;
 
 async function confirm(message: string, detail: string, action: string): Promise<boolean> {
-  const options = { type: 'warning' as const, message, detail, buttons: [action, 'ยกเลิก'], defaultId: 1, cancelId: 1 };
+  const options = { type: 'warning' as const, message, detail, buttons: [action, tr('ยกเลิก', 'Cancel')], defaultId: 1, cancelId: 1 };
   const { response } = await (win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
   return response === 0;
 }
@@ -62,6 +63,11 @@ function createApi(store: Store, db: Database, backups: Backups): IApi {
     moveConnection: async (id, groupId, beforeId) => store.moveConnection(id, groupId, beforeId),
     saveGroup: async (group) => store.saveGroup(group),
     deleteGroup: async (id) => store.deleteGroup(id),
+    setLanguage: async (language) => {
+      const state = store.setLanguage(language);
+      setLang(language);
+      return state;
+    },
     setTheme: async (id) => store.setTheme(id),
     setUi: async (ui) => store.setUi(ui),
     setReflection: async (on) => store.setReflection(on),
@@ -80,12 +86,12 @@ function createApi(store: Store, db: Database, backups: Backups): IApi {
     setWritable: async (id, writable) => {
       const { env, name } = store.connection(id);
       if (writable && env === 'production') {
-        const detail = 'หลังปลดล็อก การแก้ข้อมูลและ SQL ทุกคำสั่งจะเขียนลง production จริง';
-        if (!(await confirm(`ปลดล็อกการเขียนของ "${name}"?`, detail, 'ปลดล็อก'))) return false;
+        const detail = tr('หลังปลดล็อก การแก้ข้อมูลและ SQL ทุกคำสั่งจะเขียนลง production จริง', 'Once unlocked, every edit and SQL statement writes to the real production database');
+        if (!(await confirm(tr(`ปลดล็อกการเขียนของ "${name}"?`, `Unlock writing to "${name}"?`), detail, tr('ปลดล็อก', 'Unlock')))) return false;
       }
       if (!writable && (await db.openTransactions(id))) {
-        const detail = 'มี transaction หรือ query ที่ยังไม่จบ ถ้าล็อกตอนนี้จะถูก rollback';
-        if (!(await confirm(`ล็อก "${name}"?`, detail, 'ล็อกและ rollback'))) return true;
+        const detail = tr('มี transaction หรือ query ที่ยังไม่จบ ถ้าล็อกตอนนี้จะถูก rollback', 'A transaction or query is not finished. Locking now will roll it back');
+        if (!(await confirm(tr(`ล็อก "${name}"?`, `Lock "${name}"?`), detail, tr('ล็อกและ rollback', 'Lock and Roll Back')))) return true;
       }
       await db.setWritable(id, writable);
       // Read it back: another click may have changed it while this one waited.
@@ -155,9 +161,11 @@ function createApi(store: Store, db: Database, backups: Backups): IApi {
       const { name, database, user, env } = store.connection(id);
       if (options.database === null) {
         const detail =
-          `ทุก table ที่มีในไฟล์ backup จะถูกลบแล้วสร้างใหม่ ข้อมูลที่เพิ่มหรือแก้หลังวันที่ backup จะหายและกู้คืนไม่ได้\n\n` +
-          `ถ้ายังไม่แน่ใจ ให้ backup ของปัจจุบันไว้ก่อน${env === 'production' ? '\n\nนี่คือ PRODUCTION' : ''}`;
-        if (!(await confirm(`เขียนทับ "${database || user}" ของ "${name}"?`, detail, 'เขียนทับ'))) return null;
+          tr(
+            'ทุก table ที่มีในไฟล์ backup จะถูกลบแล้วสร้างใหม่ ข้อมูลที่เพิ่มหรือแก้หลังวันที่ backup จะหายและกู้คืนไม่ได้\n\nถ้ายังไม่แน่ใจ ให้ backup ของปัจจุบันไว้ก่อน',
+            'Every table in the backup file will be dropped and created again. Data added or changed since the backup will be lost and cannot be recovered\n\nIf you are not sure, back up the current database first',
+          ) + (env === 'production' ? tr('\n\nนี่คือ PRODUCTION', '\n\nThis is PRODUCTION') : '');
+        if (!(await confirm(tr(`เขียนทับ "${database || user}" ของ "${name}"?`, `Replace "${database || user}" on "${name}"?`), detail, tr('เขียนทับ', 'Replace')))) return null;
       }
       await backups.restore(id, file, options);
       if (options.database === null) return store.state();
@@ -188,7 +196,22 @@ function buildMenu() {
   });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      { role: 'appMenu' },
+      {
+        label: app.name,
+        submenu: [
+          { role: 'about' },
+          { type: 'separator' },
+          item('Settings…', 'CmdOrCtrl+,', 'settings'),
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit' },
+        ],
+      },
       {
         label: 'File',
         submenu: [
@@ -245,10 +268,10 @@ function createWindow(backups: Backups) {
     if (closing || !(unsaved || backups.isRunning())) return;
     event.preventDefault();
     const reasons = [
-      ...(backups.isRunning() ? ['Backup หรือ restore ยังไม่จบ และจะถูกยกเลิก'] : []),
-      ...(unsaved ? [`มี ${unsaved} รายการที่ยังไม่ commit (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`] : []),
+      ...(backups.isRunning() ? [tr('Backup หรือ restore ยังไม่จบ และจะถูกยกเลิก', 'A backup or restore is not finished and will be cancelled')] : []),
+      ...(unsaved ? [tr(`มี ${unsaved} รายการที่ยังไม่ commit (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`, `Not committed yet: ${unsaved} (edits or open transactions)`)] : []),
     ];
-    void confirm('ปิดโดยไม่บันทึก?', reasons.join('\n'), 'ปิดและทิ้ง').then(async (ok) => {
+    void confirm(tr('ปิดโดยไม่บันทึก?', 'Close without saving?'), reasons.join('\n'), tr('ปิดและทิ้ง', 'Close and Discard')).then(async (ok) => {
       if (!ok) return;
       // Removes the half-made file or database, unless the server no longer answers.
       await Promise.race([backups.stop(), new Promise((resolve) => setTimeout(resolve, 20_000))]);
@@ -270,17 +293,18 @@ void app.whenReady().then(() => {
   app.setName(title);
   const store = new Store(app.getPath('userData'), {
     encrypt: (text) => {
-      if (!safeStorage.isEncryptionAvailable()) throw new Error('เข้าถึง Keychain ไม่ได้ จึงไม่บันทึก password');
+      if (!safeStorage.isEncryptionAvailable()) throw new Error(tr('เข้าถึง Keychain ไม่ได้ จึงไม่บันทึก password', 'Cannot access the Keychain, so the password was not saved'));
       return safeStorage.encryptString(text).toString('base64');
     },
     decrypt: (data) => {
       try {
         return safeStorage.decryptString(Buffer.from(data, 'base64'));
       } catch {
-        throw new Error('ถอดรหัส password ที่บันทึกไว้ไม่ได้ ให้แก้ connection แล้วใส่ password ใหม่');
+        throw new Error(tr('ถอดรหัส password ที่บันทึกไว้ไม่ได้ ให้แก้ connection แล้วใส่ password ใหม่', 'Cannot decrypt the saved password. Edit the connection and enter it again'));
       }
     },
   });
+  setLang(store.state().language);
   const db = new Database({
     connection: (id) => store.connection(id),
     secrets: (id) => store.secrets(id),
@@ -289,11 +313,11 @@ void app.whenReady().then(() => {
       if (known === fingerprint) return true;
       const ok = known
         ? await confirm(
-            `SSH host key ของ ${host} เปลี่ยนไป`,
-            `อาจมีคนดักการเชื่อมต่ออยู่ เชื่อต่อเมื่อรู้ว่า server เปลี่ยน key จริง\n\nเดิม: ${known}\nใหม่: ${fingerprint}`,
-            'เชื่อ key ใหม่',
+            tr(`SSH host key ของ ${host} เปลี่ยนไป`, `The SSH host key of ${host} has changed`),
+            tr(`อาจมีคนดักการเชื่อมต่ออยู่ เชื่อต่อเมื่อรู้ว่า server เปลี่ยน key จริง\n\nเดิม: ${known}\nใหม่: ${fingerprint}`, `Someone may be intercepting the connection. Trust it only if you know that the server changed its key\n\nOld: ${known}\nNew: ${fingerprint}`),
+            tr('เชื่อ key ใหม่', 'Trust New Key'),
           )
-        : await confirm(`เชื่อ SSH server ${host}?`, `ต่อครั้งแรก เทียบ fingerprint กับ server ก่อน:\n\n${fingerprint}`, 'เชื่อ');
+        : await confirm(tr(`เชื่อ SSH server ${host}?`, `Trust the SSH server ${host}?`), tr(`ต่อครั้งแรก เทียบ fingerprint กับ server ก่อน:\n\n${fingerprint}`, `This is the first connection. Compare the fingerprint with the server first:\n\n${fingerprint}`), tr('เชื่อ', 'Trust'));
       if (ok) store.trustSshHost(host, fingerprint);
       return ok;
     },

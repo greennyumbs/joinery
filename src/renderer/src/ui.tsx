@@ -1,23 +1,27 @@
 import { IconX } from '@tabler/icons-react';
-import { Component, useEffect, useRef, type ReactNode } from 'react';
+import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { tr } from '../../shared/i18n';
 import type { TMenuAction } from '../../shared/types';
 import { api } from './api';
 
 /** While `busy` it cannot be closed, so the outcome is always seen. */
 export function Modal(props: { title: string; wide?: boolean | 'full'; busy?: boolean; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
+  // showModal moves the focus to the close button, so the fields come after it and autoFocus wins.
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
     ref.current?.showModal();
+    setOpen(true);
   }, []);
   return (
     <dialog ref={ref} className={props.wide === 'full' ? 'full' : props.wide ? 'wide' : ''} aria-label={props.title} onClose={props.onClose} {...{ closedby: props.busy ? 'none' : 'closerequest' }}>
       <header>
         <h2>{props.title}</h2>
-        <button className="icon" aria-label="ปิด" disabled={props.busy} onClick={() => ref.current?.close()}>
+        <button className="icon" aria-label={tr('ปิด', 'Close')} disabled={props.busy} onClick={() => ref.current?.close()}>
           <IconX size={16} />
         </button>
       </header>
-      {props.children}
+      {open && props.children}
     </dialog>
   );
 }
@@ -53,7 +57,7 @@ export class TabBoundary extends Component<{ active: boolean; children: ReactNod
     if (!this.state.error) return this.props.children;
     return (
       <pre className="error" role="alert" hidden={!this.props.active}>
-        Tab นี้มีข้อผิดพลาด ปิดแล้วเปิดใหม่{'\n'}
+        {tr('Tab นี้มีข้อผิดพลาด ปิดแล้วเปิดใหม่', 'Something went wrong in this tab. Close it and open it again')}{'\n'}
         {this.state.error.message}
       </pre>
     );

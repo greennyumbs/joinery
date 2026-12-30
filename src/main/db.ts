@@ -6,6 +6,7 @@ import type { Writable } from 'node:stream';
 import tls from 'node:tls';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
+import { tr } from '../shared/i18n';
 import { copyLine } from '../shared/csv';
 import { exporter } from '../shared/export';
 import { buildWrites, ident, lockRow, relation, selectAll, selectCount, selectPage, splitSql } from '../shared/sql';
@@ -41,7 +42,7 @@ const BROWSE_TIMEOUT = '60s';
 class SqlCursor extends Cursor {
   copied = false;
   handleCopyInResponse(connection: { sendCopyFail(message: string): void }) {
-    connection.sendCopyFail('ไม่รองรับ COPY FROM STDIN');
+    connection.sendCopyFail(tr('ไม่รองรับ COPY FROM STDIN', 'COPY FROM STDIN is not supported'));
   }
   handleCopyData() {
     this.copied = true;
@@ -461,7 +462,7 @@ export class Database {
         [pid, backend, transaction, statement],
       ),
     );
-    if (!sent.rowCount) throw new Error('Query นี้จบไปแล้ว ไม่ได้ kill อะไร');
+    if (!sent.rowCount) throw new Error(tr('Query นี้จบไปแล้ว ไม่ได้ kill อะไร', 'This query has already ended. Nothing was killed'));
     // The signal is only a request; the backend ends when it next checks for one.
     for (let i = 0; i < 30; i++) {
       const left = await this.monitor(id, (client) =>
@@ -470,7 +471,7 @@ export class Database {
       if (!left.rowCount) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw new Error(`ส่งคำสั่ง kill ไปที่ pid ${pid} แล้ว แต่ยังไม่หยุด กด Refresh ดูอีกครั้ง`);
+    throw new Error(tr(`ส่งคำสั่ง kill ไปที่ pid ${pid} แล้ว แต่ยังไม่หยุด กด Refresh ดูอีกครั้ง`, `Sent the kill to pid ${pid}, but it has not stopped yet. Press Refresh to check again`));
   }
 
   // --- editing -----------------------------------------------------------
@@ -487,21 +488,21 @@ export class Database {
           const row = Object.entries(guard.key)
             .map(([k, v]) => `${k}=${v}`)
             .join(', ');
-          if (rows.length !== 1) throw new Error(`Row ${row} ถูกลบไปแล้ว ยังไม่ได้บันทึกอะไร`);
+          if (rows.length !== 1) throw new Error(tr(`Row ${row} ถูกลบไปแล้ว ยังไม่ได้บันทึกอะไร`, `Row ${row} has been deleted. Nothing was saved`));
           const stale = columns.filter((c, i) => rows[0][i] !== guard.original[c]);
           if (stale.length) {
-            throw new Error(`Row ${row} ถูกแก้จากที่อื่น (${stale.join(', ')}) ยังไม่ได้บันทึกอะไร ให้ refresh ก่อน`);
+            throw new Error(tr(`Row ${row} ถูกแก้จากที่อื่น (${stale.join(', ')}) ยังไม่ได้บันทึกอะไร ให้ refresh ก่อน`, `Row ${row} was changed elsewhere (${stale.join(', ')}). Nothing was saved. Refresh first`));
           }
         }
         const { rowCount } = await client.query(text, values);
-        if (rowCount !== 1) throw new Error(`คาดว่ากระทบ 1 row แต่ได้ ${rowCount}: ${text}`);
+        if (rowCount !== 1) throw new Error(tr(`คาดว่ากระทบ 1 row แต่ได้ ${rowCount}: ${text}`, `Expected to change 1 row but got ${rowCount}: ${text}`));
       }
       return writes.length;
     });
   }
 
   importProgress = () => this.importing.sent;
-  cancelImport = () => this.importing.cancel.abort(new Error('ยกเลิกแล้ว'));
+  cancelImport = () => this.importing.cancel.abort(new Error(tr('ยกเลิกแล้ว', 'Cancelled')));
 
   /** All rows or none. One import runs at a time, as its dialog covers the window. */
   importCsv(id: string, file: ICsvFile, spec: ICsvImport): Promise<number> {
@@ -541,7 +542,7 @@ export class Database {
         const [, line, column] = /^COPY .*?, line (\d+)(?:, column (.*))?/ms.exec(e.where ?? '') ?? [];
         // A lost connection or a cancelled statement is not the row's fault.
         if (line && !/^(08|57)/.test(e.code ?? '')) {
-          e.message = `แถวที่ ${rowInFile(Number(line))} ในไฟล์${column ? `, column ${column}` : ''}\n${e.message}`;
+          e.message = tr(`แถวที่ ${rowInFile(Number(line))} ในไฟล์${column ? `, column ${column}` : ''}\n${e.message}`, `Row ${rowInFile(Number(line))} of the file${column ? `, column ${column}` : ''}\n${e.message}`);
         }
         throw e;
       } finally {
@@ -581,7 +582,7 @@ export class Database {
     } catch (e) {
       await client.query('ROLLBACK').catch((err) => (broken = err));
       if (committing && !(e as pg.DatabaseError).code) {
-        throw new Error('Connection หลุดระหว่าง COMMIT ไม่รู้ว่าบันทึกสำเร็จหรือไม่ ให้ refresh ดูข้อมูลก่อนลองใหม่');
+        throw new Error(tr('Connection หลุดระหว่าง COMMIT ไม่รู้ว่าบันทึกสำเร็จหรือไม่ ให้ refresh ดูข้อมูลก่อนลองใหม่', 'The connection was lost during COMMIT, so it is not known whether the changes were saved. Refresh and check the data before trying again'));
       }
       throw e;
     } finally {
@@ -590,7 +591,7 @@ export class Database {
   }
 
   assertWritable(id: string) {
-    if (!this.isWritable(id)) throw new Error('Connection นี้เป็น read-only อยู่');
+    if (!this.isWritable(id)) throw new Error(tr('Connection นี้เป็น read-only อยู่', 'This connection is read-only'));
   }
 
   // --- SQL editor --------------------------------------------------------
@@ -600,11 +601,11 @@ export class Database {
     if (this.lostTabs.delete(tabId)) {
       // Running on a fresh connection would commit at once what the user thinks is in a transaction.
       throw new Error(
-        'Connection เดิมของ tab นี้หลุดหรือถูกล็อกไปแล้ว BEGIN, SET และ temp table หายไป ยังไม่ได้รันอะไร กดรันอีกครั้งเพื่อต่อใหม่',
+        tr('Connection เดิมของ tab นี้หลุดหรือถูกล็อกไปแล้ว BEGIN, SET และ temp table หายไป ยังไม่ได้รันอะไร กดรันอีกครั้งเพื่อต่อใหม่', 'The connection of this tab was lost or locked, so BEGIN, SET and temp tables are gone. Nothing was run. Run again to reconnect'),
       );
     }
     const editor = await this.editor(id, tabId);
-    if (editor.running) throw new Error('Query ก่อนหน้ายังรันอยู่');
+    if (editor.running) throw new Error(tr('Query ก่อนหน้ายังรันอยู่', 'The previous query is still running'));
     editor.running = true;
     editor.cancelled = false;
     editor.notices = [];
@@ -613,7 +614,7 @@ export class Database {
     try {
       for (const { text, from, head } of splitSql(sql)) {
         if (editor.cancelled) {
-          error = { message: 'ยกเลิกแล้ว' };
+          error = { message: tr('ยกเลิกแล้ว', 'Cancelled') };
           break;
         }
         try {
@@ -649,15 +650,15 @@ export class Database {
   ): Promise<IStatementResult> {
     const { client } = editor;
     // Refused before sending: COPY (DELETE ... RETURNING) TO STDOUT would already have deleted.
-    if (/^copy\b[\s\S]*\b(stdin|stdout)\b/i.test(body)) throw new Error('ไม่รองรับ COPY ผ่าน STDIN/STDOUT');
+    if (/^copy\b[\s\S]*\b(stdin|stdout)\b/i.test(body)) throw new Error(tr('ไม่รองรับ COPY ผ่าน STDIN/STDOUT', 'COPY through STDIN/STDOUT is not supported'));
     // One transaction per statement: a stray COMMIT cannot leave the read-only scope,
     // and the cursor's extended protocol refuses multiple commands in one string.
     // A plain SET runs outside it so it lasts; it cannot write, nor undo BEGIN READ ONLY.
     const locked = !this.isWritable(id);
-    if (locked && (editor.closing || inTransaction(editor))) throw new Error('Connection ถูกล็อกแล้ว ยังไม่ได้รันคำสั่งนี้');
+    if (locked && (editor.closing || inTransaction(editor))) throw new Error(tr('Connection ถูกล็อกแล้ว ยังไม่ได้รันคำสั่งนี้', 'The connection is locked now. This statement was not run'));
     const readOnly = locked && !/^(set|reset)\s/i.test(body);
     if (locked && /^(begin|start|savepoint|declare|prepare|listen)\b/i.test(body)) {
-      editor.notices.push('Read-only: แต่ละคำสั่งรันใน transaction ของตัวเอง คำสั่งนี้จึงไม่มีผลกับคำสั่งถัดไป');
+      editor.notices.push(tr('Read-only: แต่ละคำสั่งรันใน transaction ของตัวเอง คำสั่งนี้จึงไม่มีผลกับคำสั่งถัดไป', 'Read-only: each statement runs in its own transaction, so this one has no effect on the next'));
     }
     if (readOnly) await client.query('BEGIN READ ONLY');
     const started = performance.now();
@@ -666,7 +667,7 @@ export class Database {
       const { rows, fields, command, rowCount } = await readCursor(cursor, limit + 1);
       const truncated = rows.length > limit;
       if (truncated) await closeCursor(client, cursor);
-      if (cursor.copied) throw new Error('ไม่รองรับ COPY TO STDOUT ใช้ปุ่ม export แทน');
+      if (cursor.copied) throw new Error(tr('ไม่รองรับ COPY TO STDOUT ใช้ปุ่ม export แทน', 'COPY TO STDOUT is not supported. Use the export buttons instead'));
       return {
         sql,
         command: command ?? 'SELECT',
@@ -691,7 +692,7 @@ export class Database {
       await requestCancel(session.config, editor.client);
     } catch (e) {
       kill(editor.client);
-      throw new Error(`ส่งคำสั่ง cancel ไม่ได้ จึงตัด connection แทน query อาจยังรันอยู่ที่ server (${toError(e).message})`);
+      throw new Error(tr(`ส่งคำสั่ง cancel ไม่ได้ จึงตัด connection แทน query อาจยังรันอยู่ที่ server (${toError(e).message})`, `Could not send the cancel, so the connection was closed instead. The query may still be running on the server (${toError(e).message})`));
     }
   }
 
@@ -855,10 +856,10 @@ function explain(e: unknown, tunnel?: ITunnel): Error {
   const error = e as Error;
   if (tunnel?.lastError()) return new Error(tunnel.lastError());
   if (/no pg_hba\.conf entry.*no encryption/.test(error.message)) {
-    return new Error(`${error.message}\nServer ต้องการ SSL: เปลี่ยน SSL mode เป็น require หรือ verify-full`);
+    return new Error(tr(`${error.message}\nServer ต้องการ SSL: เปลี่ยน SSL mode เป็น require หรือ verify-full`, `${error.message}\nThe server requires SSL: change the SSL mode to require or verify-full`));
   }
   if (/does not support SSL/.test(error.message)) {
-    return new Error(`${error.message}\nServer ไม่รองรับ SSL: เปลี่ยน SSL mode เป็น disable`);
+    return new Error(tr(`${error.message}\nServer ไม่รองรับ SSL: เปลี่ยน SSL mode เป็น disable`, `${error.message}\nThe server does not support SSL: change the SSL mode to disable`));
   }
   return error;
 }

@@ -1,12 +1,13 @@
-import { IconCode, IconLayoutSidebarRight, IconLock, IconLockOpen, IconPalette, IconSearch, IconTable, IconX } from '@tabler/icons-react';
+import { IconCode, IconLayoutSidebarRight, IconLock, IconLockOpen, IconSearch, IconSettings, IconTable, IconX } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { setLang, tr } from '../../shared/i18n';
 import { relation as sqlName } from '../../shared/sql';
 import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
 import { ActivityDialog } from './ActivityDialog';
 import { api, messageOf } from './api';
 import { BackupDialog, RestoreDialog } from './BackupDialogs';
 import { DetailsContext } from './DataGrid';
-import { ConnectionForm, GroupForm, newConnection, ThemePicker } from './forms';
+import { ConnectionForm, GroupForm, newConnection, SettingsDialog } from './forms';
 import { ImportDialog } from './ImportDialog';
 import { QueryTab } from './QueryTab';
 import { relationKey, Sidebar, type ISession } from './Sidebar';
@@ -33,7 +34,7 @@ type TDialog =
   | { kind: 'backup'; connection: IConnection }
   | { kind: 'restore'; connection: IConnection; file: IBackup }
   | { kind: 'activity'; connection: IConnection }
-  | { kind: 'theme' }
+  | { kind: 'settings' }
   | { kind: 'open' };
 
 export function App() {
@@ -47,6 +48,8 @@ export function App() {
 }
 
 function Workspace({ state, setState }: { state: IAppState; setState: (state: IAppState) => void }) {
+  // Before anything below renders, so that all of it is in one language.
+  setLang(state.language);
   useTheme(state);
   const [sessions, setSessions] = useState<Record<string, ISession>>({});
   const [current, setCurrent] = useState<string | null>(null);
@@ -136,7 +139,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
 
   const confirmDiscard = async (ids: string[]) => {
     const count = ids.reduce((n, id) => n + (unsaved[id] ?? 0), 0);
-    return !count || api.confirm('ทิ้งงานที่ยังไม่ commit?', `มี ${count} รายการ (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`, 'ทิ้ง');
+    return !count || api.confirm(tr('ทิ้งงานที่ยังไม่ commit?', 'Discard uncommitted work?'), tr(`มี ${count} รายการ (การแก้ข้อมูล หรือ transaction ที่เปิดค้าง)`, `Not committed yet: ${count} (edits or open transactions)`), tr('ทิ้ง', 'Discard'));
   };
 
   const disconnect = async (id: string) => {
@@ -191,11 +194,11 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
   };
   const relationMenu = (r: IRelation) =>
     void popup([
-      { label: 'เปิด', run: () => openRelation(r) },
-      { label: 'SELECT ใน SQL tab', run: () => newQuery(`SELECT * FROM ${sqlName(r.schema, r.name)} LIMIT 100;`) },
+      { label: tr('เปิด', 'Open'), run: () => openRelation(r) },
+      { label: tr('SELECT ใน SQL tab', 'SELECT in SQL Tab'), run: () => newQuery(`SELECT * FROM ${sqlName(r.schema, r.name)} LIMIT 100;`) },
       { label: 'Import CSV…', disabled: r.kind !== 'table' || !session?.writable, run: () => void chooseCsv(r, null) },
       null,
-      { label: 'Copy ชื่อ', run: () => void api.copyText(r.name) },
+      { label: tr('Copy ชื่อ', 'Copy Name'), run: () => void api.copyText(r.name) },
     ]);
   const chooseBackup = async (connection: IConnection) => {
     setError(null);
@@ -247,10 +250,11 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     restore: () => {
       if (!connection || session?.status !== 'open') return;
       if (session.writable) void chooseBackup(connection);
-      else setError('Connection นี้เป็น read-only กดปุ่ม Read-only ด้านบนเพื่อปลดล็อกก่อน');
+      else setError(tr('Connection นี้เป็น read-only กดปุ่ม Read-only ด้านบนเพื่อปลดล็อกก่อน', 'This connection is read-only. Press the Read-only button at the top to unlock it first'));
     },
     activity: () => connection && session?.status === 'open' && setDialog({ kind: 'activity', connection }),
     details: () => details.set(!details.open),
+    settings: () => setDialog({ kind: 'settings' }),
     'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
     'close-tab': () => activeTab && void closeTab(activeTab),
@@ -274,9 +278,9 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             </span>
             <span className={`tag ${connection.env === 'production' ? 'warn' : ''}`}>{connection.env}</span>
             {session?.status === 'open' && (
-              <button onClick={() => void toggleWritable()} title={session.writable ? 'กดเพื่อล็อกเป็น read-only' : 'กดเพื่อปลดล็อก'}>
+              <button onClick={() => void toggleWritable()} title={session.writable ? tr('กดเพื่อล็อกเป็น read-only', 'Click to make it read-only') : tr('กดเพื่อปลดล็อก', 'Click to unlock')}>
                 {session.writable ? <IconLockOpen size={14} /> : <IconLock size={14} />}
-                {session.writable ? 'เขียนได้' : 'Read-only'}
+                {session.writable ? tr('เขียนได้', 'Writable') : 'Read-only'}
               </button>
             )}
           </>
@@ -294,17 +298,17 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             </button>
             <button
               className="icon"
-              aria-label="รายละเอียดแถว"
+              aria-label={tr('รายละเอียดแถว', 'Row details')}
               aria-pressed={details.open}
-              title="รายละเอียดแถว (Option+Cmd+0)"
+              title={tr('รายละเอียดแถว (Option+Cmd+0)', 'Row details (Option+Cmd+0)')}
               onClick={() => details.set(!details.open)}
             >
               <IconLayoutSidebarRight size={16} />
             </button>
           </>
         )}
-        <button className="icon" aria-label="Theme" title="Theme" onClick={() => setDialog({ kind: 'theme' })}>
-          <IconPalette size={16} />
+        <button className="icon" aria-label={tr('ตั้งค่า', 'Settings')} title={tr('ตั้งค่า (Cmd+,)', 'Settings (Cmd+,)')} onClick={() => setDialog({ kind: 'settings' })}>
+          <IconSettings size={16} />
         </button>
       </header>
       <Sidebar
@@ -333,9 +337,9 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
                   {'relation' in t && t.filters.length > 0 && (
                     <span className="muted">{t.filters.map((f) => f.value || f.op).join(', ').slice(0, 24)}</span>
                   )}
-                  {unsaved[t.id] > 0 && <i className="unsaved" aria-label="ยังไม่ commit" />}
+                  {unsaved[t.id] > 0 && <i className="unsaved" aria-label={tr('ยังไม่ commit', 'Not committed')} />}
                 </button>
-                <button className="icon" aria-label="ปิด tab" onClick={() => void closeTab(t)}>
+                <button className="icon" aria-label={tr('ปิด tab', 'Close tab')} onClick={() => void closeTab(t)}>
                   <IconX size={12} />
                 </button>
               </div>
@@ -388,14 +392,14 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
           <div className="empty">
             {!state.connections.length ? (
               <button className="primary" onClick={addConnection}>
-                เพิ่ม connection แรก
+                {tr('เพิ่ม connection แรก', 'Add your first connection')}
               </button>
             ) : session?.status === 'connecting' ? (
-              'กำลังต่อ…'
+              tr('กำลังต่อ…', 'Connecting…')
             ) : session ? (
-              'เลือก table ทางซ้าย หรือ Cmd+T เปิด SQL'
+              tr('เลือก table ทางซ้าย หรือ Cmd+T เปิด SQL', 'Choose a table on the left, or press Cmd+T for SQL')
             ) : (
-              'เลือก connection ทางซ้าย'
+              tr('เลือก connection ทางซ้าย', 'Choose a connection on the left')
             )}
           </div>
         )}
@@ -422,7 +426,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
             const tabId = csv.tabId && tabs.some((t) => t.id === csv.tabId) ? csv.tabId : openRelation(csv.relation);
             setImported({ tabId, rows });
           }}
-          onLateError={(message) => setError(`Import CSV เข้า ${csv.relation.name}: ${message}`)}
+          onLateError={(message) => setError(tr(`Import CSV เข้า ${csv.relation.name}: ${message}`, `CSV import into ${csv.relation.name}: ${message}`))}
           onClose={() => closeImport(csv)}
         />
       )}
@@ -445,7 +449,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog?.kind === 'theme' && <ThemePicker state={state} onChange={setState} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'settings' && <SettingsDialog state={state} onChange={setState} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'open' && session && (
         <QuickOpen
           relations={session.relations}
@@ -473,8 +477,8 @@ function QuickOpen(props: { relations: IRelation[]; onPick: (relation: IRelation
     <Modal title="Open table" onClose={props.onClose}>
       <input
         autoFocus
-        aria-label="ชื่อ table"
-        placeholder="ชื่อ table"
+        aria-label={tr('ชื่อ table', 'Table name')}
+        placeholder={tr('ชื่อ table', 'Table name')}
         value={text}
         onChange={(e) => {
           setText(e.target.value);

@@ -36,6 +36,8 @@ export interface IGroup {
   collapsed?: boolean;
 }
 
+export type TLanguage = 'th' | 'en';
+
 export interface ITheme {
   id: string;
   name: string;
@@ -63,6 +65,7 @@ export interface IHistoryItem {
 export interface IAppState {
   connections: IConnection[];
   groups: IGroup[];
+  language: TLanguage;
   /** User-made themes; presets live in the renderer. */
   themes: ITheme[];
   /** Theme id, or 'system'. */
@@ -275,6 +278,7 @@ export interface IApi {
   moveConnection(id: string, groupId: string | null, beforeId: string | null): Promise<IAppState>;
   saveGroup(group: IGroup): Promise<IAppState>;
   deleteGroup(id: string): Promise<IAppState>;
+  setLanguage(language: TLanguage): Promise<IAppState>;
   setTheme(themeId: string): Promise<IAppState>;
   setUi(ui: TUiStyle): Promise<IAppState>;
   setReflection(on: boolean): Promise<IAppState>;
@@ -349,4 +353,5 @@ export type TMenuAction =
   | 'new-connection'
   | 'backup'
   | 'restore'
-  | 'activity';
+  | 'activity'
+  | 'settings';

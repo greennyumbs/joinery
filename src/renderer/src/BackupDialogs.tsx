@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { tr } from '../../shared/i18n';
 import type { IAppState, IBackup, IConnection } from '../../shared/types';
 import { api, messageOf } from './api';
 import { Modal } from './ui';
@@ -32,7 +33,7 @@ export function BackupDialog({ connection, onClose }: { connection: IConnection;
         </pre>
       ) : (
         <p aria-live="polite" className="path">
-          {result ? `บันทึกแล้ว: ${result.path}` : table ? `กำลังเก็บ ${table}` : 'กำลังเริ่ม…'}
+          {result ? tr(`บันทึกแล้ว: ${result.path}`, `Saved: ${result.path}`) : table ? tr(`กำลังเก็บ ${table}`, `Backing up ${table}`) : tr('กำลังเริ่ม…', 'Starting…')}
         </p>
       )}
       <footer>
@@ -76,7 +77,7 @@ export function RestoreDialog(props: {
   };
 
   return (
-    <Modal title={`Restore เข้า ${connection.name}`} busy={running} onClose={props.onClose}>
+    <Modal title={tr(`Restore เข้า ${connection.name}`, `Restore to ${connection.name}`)} busy={running} onClose={props.onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -85,40 +86,46 @@ export function RestoreDialog(props: {
       >
         <p className="path">{file.name}</p>
         <p className="muted">
-          Database {file.database} มี {file.tables.toLocaleString()} tables, backup เมื่อ {file.createdAt} จาก PostgreSQL {file.serverVersion}
+          {tr(
+            `Database ${file.database} มี ${file.tables.toLocaleString()} tables, backup เมื่อ ${file.createdAt} จาก PostgreSQL ${file.serverVersion}`,
+            `Database ${file.database} with ${file.tables.toLocaleString()} tables, backed up ${file.createdAt} from PostgreSQL ${file.serverVersion}`,
+          )}
         </p>
         <fieldset className="restore-options" disabled={running}>
           <label className="check">
             <input type="radio" name="target" checked={!replace} onChange={() => setReplace(false)} />
-            สร้าง database ใหม่
+            {tr('สร้าง database ใหม่', 'Create a new database')}
           </label>
-          <input aria-label="ชื่อ database ใหม่" required={!replace} disabled={replace} value={name} onChange={(e) => setName(e.target.value)} />
+          <input aria-label={tr('ชื่อ database ใหม่', 'New database name')} required={!replace} disabled={replace} value={name} onChange={(e) => setName(e.target.value)} />
           {!replace && (
             <p className="muted">
-              ไม่แตะ {current} และเพิ่ม connection ของ database ใหม่ให้ สิทธิ์ CONNECT และ setting ของตัว database เองไม่ถูกคืนมาด้วย
+              {tr(
+                `ไม่แตะ ${current} และเพิ่ม connection ของ database ใหม่ให้ สิทธิ์ CONNECT และ setting ของตัว database เองไม่ถูกคืนมาด้วย`,
+                `Leaves ${current} untouched and adds a connection for the new database. CONNECT grants and the settings of the database itself are not restored`,
+              )}
             </p>
           )}
           <label className="check">
             <input type="radio" name="target" checked={replace} onChange={() => setReplace(true)} />
-            เขียนทับ {current}
+            {tr(`เขียนทับ ${current}`, `Replace ${current}`)}
           </label>
-          {replace && <p className="muted">Table ที่มีในไฟล์จะถูกลบแล้วสร้างใหม่ ส่วน table ที่ไม่มีในไฟล์จะไม่ถูกแตะ</p>}
+          {replace && <p className="muted">{tr('Table ที่มีในไฟล์จะถูกลบแล้วสร้างใหม่ ส่วน table ที่ไม่มีในไฟล์จะไม่ถูกแตะ', 'Tables in the file will be dropped and created again. Tables that are not in the file will be left untouched')}</p>}
           <label className="check">
             <input type="checkbox" checked={owners} onChange={(e) => setOwners(e.target.checked)} />
-            คืน owner และสิทธิ์ (GRANT) เดิมด้วย
+            {tr('คืน owner และสิทธิ์ (GRANT) เดิมด้วย', 'Also restore owners and grants')}
           </label>
-          {!owners && replace && <p className="muted">Table ทั้งหมดจะเป็นของ {connection.user} และ role อื่นจะใช้ไม่ได้จนกว่าจะ GRANT ใหม่</p>}
+          {!owners && replace && <p className="muted">{tr(`Table ทั้งหมดจะเป็นของ ${connection.user} และ role อื่นจะใช้ไม่ได้จนกว่าจะ GRANT ใหม่`, `Every table will belong to ${connection.user}, and other roles cannot use them until you GRANT again`)}</p>}
         </fieldset>
         {error && (
           <pre className="error" role="alert">
             {error}
             {owners && /role ".*" does not exist|must be (owner|able to SET ROLE)/.test(error) &&
-              '\nServer นี้ไม่มี role เดิม หรือ user นี้ไม่มีสิทธิ์ตั้ง owner ลองไม่ติ๊ก "คืน owner และสิทธิ์"'}
+              tr('\nServer นี้ไม่มี role เดิม หรือ user นี้ไม่มีสิทธิ์ตั้ง owner ลองไม่ติ๊ก "คืน owner และสิทธิ์"', '\nThis server does not have the original roles, or this user may not set owners. Try without "Also restore owners and grants"')}
           </pre>
         )}
         <footer>
           <span className="muted grow path" aria-live="polite">
-            {running ? (table ? `กำลังคืน ${table}` : 'กำลังเริ่ม…') : 'คืนทั้งหมดหรือไม่เปลี่ยนอะไรเลย'}
+            {running ? (table ? tr(`กำลังคืน ${table}`, `Restoring ${table}`) : tr('กำลังเริ่ม…', 'Starting…')) : tr('คืนทั้งหมดหรือไม่เปลี่ยนอะไรเลย', 'Restores everything or changes nothing')}
           </span>
           {running && (
             <button type="button" onClick={() => void api.cancelBackup()}>
@@ -126,7 +133,7 @@ export function RestoreDialog(props: {
             </button>
           )}
           <button className="primary" disabled={running}>
-            {replace ? 'เขียนทับ…' : 'Restore'}
+            {replace ? tr('เขียนทับ…', 'Replace…') : 'Restore'}
           </button>
         </footer>
       </form>

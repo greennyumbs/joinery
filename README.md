@@ -20,6 +20,7 @@ Needs PostgreSQL 12 or later.
 - `src/main` holds connections, passwords and files. `db.ts` runs every query, `store.ts` saves state, `tunnel.ts` does SSH, `backup.ts` drives `pg_dump` and `pg_restore`.
 - `src/preload` exposes one `invoke` call; the UI cannot read a saved password.
 - `src/renderer` is the React UI. `styles.css` derives every colour from a theme's mode and accent. On its own it is the Classic UI; `glass.css` restyles it into the default Glass UI.
+- Every text on screen is written as `tr('ไทย', 'English')` (`src/shared/i18n.ts`). `test/i18n.test.ts` fails on Thai text without it.
 - `src/shared` is pure code used by both sides: SQL building, statement splitting, CSV, export, URL parsing.
 
 ## Behaviour worth knowing

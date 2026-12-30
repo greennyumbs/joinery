@@ -7,6 +7,7 @@ import { tags } from '@lezer/highlight';
 import { IconAlignLeft, IconDeviceFloppy, IconHistory, IconPlayerPlay, IconPlayerStop, IconRoute } from '@tabler/icons-react';
 import { basicSetup, EditorView } from 'codemirror';
 import { useEffect, useRef, useState } from 'react';
+import { tr } from '../../shared/i18n';
 import { formatSql } from '../../shared/format';
 import { splitSql, statementAt } from '../../shared/sql';
 import type { IHistoryItem, IRelation, IRunResult, ISavedQuery, TExportFormat } from '../../shared/types';
@@ -87,7 +88,7 @@ export function QueryTab(props: IProps) {
     const text = doc.toString();
     const target = empty ? statementAt(text, head) : { text: text.slice(from, to), from };
     if (target && splitSql(target.text).length) return target;
-    if (text.trim()) setError('Cursor ไม่ได้อยู่ในคำสั่งไหนชัดเจน วาง cursor ในคำสั่งหรือเลือกข้อความก่อน');
+    if (text.trim()) setError(tr('Cursor ไม่ได้อยู่ในคำสั่งไหนชัดเจน วาง cursor ในคำสั่งหรือเลือกข้อความก่อน', 'The cursor is not clearly inside a statement. Put it in one, or select the text first'));
   };
 
   const run = async (all: boolean) => {
@@ -102,13 +103,13 @@ export function QueryTab(props: IProps) {
     const target = !running && pick();
     if (!target) return;
     const statements = splitSql(target.text);
-    if (statements.length > 1) return setError('Explain ได้ทีละคำสั่ง');
+    if (statements.length > 1) return setError(tr('Explain ได้ทีละคำสั่ง', 'Explain takes one statement at a time'));
     const [{ text, from, head }] = statements;
     const body = text.slice(head - from);
-    if (/^explain\b/i.test(body)) return setError('คำสั่งนี้เป็น EXPLAIN อยู่แล้ว กด Run ได้เลย');
+    if (/^explain\b/i.test(body)) return setError(tr('คำสั่งนี้เป็น EXPLAIN อยู่แล้ว กด Run ได้เลย', 'This statement is already an EXPLAIN. Press Run'));
     // Always asked: the text cannot show whether a function or view writes.
     if (analyze && props.writable) {
-      const ok = await api.confirm('ANALYZE จะรันคำสั่งนี้จริง', 'ถ้าคำสั่งหรือ function ที่เรียกแก้ข้อมูล ข้อมูลใน database จะเปลี่ยน', 'รันจริง');
+      const ok = await api.confirm(tr('ANALYZE จะรันคำสั่งนี้จริง', 'ANALYZE really runs this statement'), tr('ถ้าคำสั่งหรือ function ที่เรียกแก้ข้อมูล ข้อมูลใน database จะเปลี่ยน', 'If the statement or a function it calls changes data, the database will change'), tr('รันจริง', 'Run'));
       if (!ok) return;
     }
     // Spelled out, so a statement that itself starts with ANALYZE is a syntax error and does not run.
@@ -129,7 +130,7 @@ export function QueryTab(props: IProps) {
       if (insert !== text) view.dispatch({ changes: { ...range, insert }, selection: { anchor: range.from + insert.length } });
       view.focus();
     } catch (e) {
-      setError(`จัดรูปแบบ SQL นี้ไม่ได้ ข้อความเดิมไม่ถูกแก้\n${messageOf(e)}`);
+      setError(tr(`จัดรูปแบบ SQL นี้ไม่ได้ ข้อความเดิมไม่ถูกแก้\n${messageOf(e)}`, `Cannot format this SQL. The text was not changed\n${messageOf(e)}`));
     }
   };
 
@@ -148,7 +149,7 @@ export function QueryTab(props: IProps) {
       setShown(withRows < 0 ? Math.max(0, r.results.length - 1) : withRows);
       if (r.error) {
         const { message, detail, hint, position } = r.error;
-        const lost = r.connectionLost ? 'Connection ของ tab นี้หลุด ครั้งหน้าจะต่อใหม่ (BEGIN, SET, temp table หายไป)' : null;
+        const lost = r.connectionLost ? tr('Connection ของ tab นี้หลุด ครั้งหน้าจะต่อใหม่ (BEGIN, SET, temp table หายไป)', 'The connection of this tab was lost. The next run reconnects (BEGIN, SET and temp tables are gone)') : null;
         setError([message, detail, hint, lost].filter(Boolean).join('\n'));
         // The text may have changed while the query ran.
         if (position !== undefined && view.state.doc.toString() === doc) {
@@ -223,7 +224,7 @@ export function QueryTab(props: IProps) {
   const exportAs = async (format: TExportFormat) => {
     try {
       const path = await api.exportRows('query', current!.fields, current!.rows, format);
-      setNotice(path && `บันทึก ${current!.rows.length.toLocaleString()} row แล้ว: ${path}`);
+      setNotice(path && tr(`บันทึก ${current!.rows.length.toLocaleString()} row แล้ว: ${path}`, `Rows saved: ${current!.rows.length.toLocaleString()}, to ${path}`));
     } catch (e) {
       setError(messageOf(e));
     }
@@ -237,7 +238,7 @@ export function QueryTab(props: IProps) {
             <IconPlayerStop size={14} /> Cancel
           </button>
         ) : (
-          <button className="primary" title="Cmd+Enter: คำสั่งที่ cursor หรือที่เลือก" onClick={() => void run(false)}>
+          <button className="primary" title={tr('Cmd+Enter: คำสั่งที่ cursor หรือที่เลือก', 'Cmd+Enter: the statement at the cursor, or the selection')} onClick={() => void run(false)}>
             <IconPlayerPlay size={14} /> Run
           </button>
         )}
@@ -248,18 +249,18 @@ export function QueryTab(props: IProps) {
           disabled={running}
           onClick={() =>
             void popup([
-              { label: 'ดูแผน (ไม่รันคำสั่ง)', run: () => void explain(false) },
-              { label: 'รันจริงและจับเวลา (ANALYZE)', run: () => void explain(true) },
+              { label: tr('ดูแผน (ไม่รันคำสั่ง)', 'Show Plan (Does Not Run It)'), run: () => void explain(false) },
+              { label: tr('รันจริงและจับเวลา (ANALYZE)', 'Run and Time It (ANALYZE)'), run: () => void explain(true) },
             ])
           }
         >
           <IconRoute size={14} /> Explain
         </button>
-        <button title="Cmd+Shift+F: ทั้งหมดหรือที่เลือก" onClick={format}>
+        <button title={tr('Cmd+Shift+F: ทั้งหมดหรือที่เลือก', 'Cmd+Shift+F: everything, or the selection')} onClick={format}>
           <IconAlignLeft size={14} /> Format
         </button>
         <label className="muted">
-          จำกัด{' '}
+          {tr('จำกัด', 'Limit')}{' '}
           <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
             {LIMITS.map((n) => (
               <option key={n} value={n}>
@@ -270,7 +271,7 @@ export function QueryTab(props: IProps) {
         </label>
         <span className="grow" />
         {!props.writable && <span className="tag warn">read-only</span>}
-        {inTransaction && <span className="tag warn">transaction เปิดค้าง</span>}
+        {inTransaction && <span className="tag warn">{tr('transaction เปิดค้าง', 'open transaction')}</span>}
         <button onClick={() => setLibrary(true)}>
           <IconHistory size={14} /> History
         </button>
@@ -286,7 +287,7 @@ export function QueryTab(props: IProps) {
       )}
       {result && result.notices.length > 0 && <pre className="notices">{result.notices.join('\n')}</pre>}
       {result && result.results.length > 1 && (
-        <div className="results" role="group" aria-label="ผลลัพธ์">
+        <div className="results" role="group" aria-label={tr('ผลลัพธ์', 'Results')}>
           {result.results.map((r, i) => (
             <button key={i} aria-pressed={i === shown} title={r.sql} onClick={() => setShown(i)}>
               {i + 1}. {r.command}
@@ -302,20 +303,20 @@ export function QueryTab(props: IProps) {
       ) : current && current.fields.length > 0 ? (
         <DataGrid
           key={`${shown}:${current.fields.map((f) => f.name).join('\0')}`}
-          label="ผลลัพธ์"
+          label={tr('ผลลัพธ์', 'Results')}
           source={current}
           columns={current.fields.map((f) => ({ name: f.name, oid: f.oid, type: JSON_TYPES[f.oid] }))}
           rows={current.rows}
         />
       ) : (
-        <div className="empty">{running ? 'กำลังรัน…' : !current && 'Cmd+Enter เพื่อรัน'}</div>
+        <div className="empty">{running ? tr('กำลังรัน…', 'Running…') : !current && tr('Cmd+Enter เพื่อรัน', 'Cmd+Enter to run')}</div>
       )}
       <footer className="bar">
         {current && (
           <span className="muted" aria-live="polite">
             {current.command} ·{' '}
             {current.truncated
-              ? `แสดง ${current.rows.length.toLocaleString()} row แรก ยังมีต่อ`
+              ? tr(`แสดง ${current.rows.length.toLocaleString()} row แรก ยังมีต่อ`, `Showing the first ${current.rows.length.toLocaleString()} rows. There are more`)
               : `${(current.rowCount ?? 0).toLocaleString()} row`}{' '}
             · {current.ms} ms · <code title={current.sql}>{current.sql.replace(/\s+/g, ' ').slice(0, 80)}</code>
           </span>
@@ -333,7 +334,7 @@ export function QueryTab(props: IProps) {
         />
       )}
       {saving && (
-        <Modal title="บันทึก query" onClose={() => setSaving(false)}>
+        <Modal title={tr('บันทึก query', 'Save query')} onClose={() => setSaving(false)}>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -344,7 +345,7 @@ export function QueryTab(props: IProps) {
             }}
           >
             <label>
-              ชื่อ
+              {tr('ชื่อ', 'Name')}
               <input name="name" required autoFocus />
             </label>
             <footer>
@@ -371,8 +372,8 @@ function Library(props: {
   }, [props.connectionId]);
   const matches = (text: string) => text.toLowerCase().includes(search.toLowerCase());
   return (
-    <Modal wide title="History และ query ที่บันทึก" onClose={props.onClose}>
-      <input aria-label="ค้นหา" placeholder="ค้นหา" autoFocus value={search} onChange={(e) => setSearch(e.target.value)} />
+    <Modal wide title={tr('History และ query ที่บันทึก', 'History and saved queries')} onClose={props.onClose}>
+      <input aria-label={tr('ค้นหา', 'Search')} placeholder={tr('ค้นหา', 'Search')} autoFocus value={search} onChange={(e) => setSearch(e.target.value)} />
       <div className="library">
         {props.saved
           .filter((q) => matches(q.name + q.sql))
@@ -382,7 +383,7 @@ function Library(props: {
                 <b>{q.name}</b>
                 <code>{q.sql}</code>
               </button>
-              <button onClick={() => props.onDelete(q.id)}>ลบ</button>
+              <button onClick={() => props.onDelete(q.id)}>{tr('ลบ', 'Delete')}</button>
             </div>
           ))}
         {history
@@ -392,7 +393,7 @@ function Library(props: {
             <div key={i} className="entry">
               <button onClick={() => props.onPick(h.sql)}>
                 <span className="muted">
-                  {new Date(h.at).toLocaleString('th-TH')} · {h.ms} ms {h.ok ? '' : '· error'}
+                  {new Date(h.at).toLocaleString(tr('th-TH', 'en-GB'))} · {h.ms} ms {h.ok ? '' : '· error'}
                 </span>
                 <code>{h.sql}</code>
               </button>

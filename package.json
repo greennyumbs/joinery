@@ -1,7 +1,7 @@
 {
   "name": "joinery",
   "productName": "Joinery",
-  "version": "0.12.2",
+  "version": "0.13.1",
   "description": "Desktop PostgreSQL client",
   "author": "joinery",
   "private": true,

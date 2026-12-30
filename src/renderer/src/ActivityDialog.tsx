@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
+import { tr } from '../../shared/i18n';
 import { BACKEND_COLUMNS, type IActivity, type IBackend, type IConnection } from '../../shared/types';
 import { api, messageOf } from './api';
 import { Modal } from './ui';
@@ -31,8 +32,8 @@ export function ActivityDialog({ connection, onClose }: { connection: IConnectio
     run(async () => {
       const detail =
         `${b.usename ?? ''} ${b.application_name ?? ''}\n${(b.query ?? '').slice(0, 300)}\n\n` +
-        `Connection นี้จะถูกตัด งานใน transaction ที่ยังไม่ commit จะถูก rollback` +
-        (connection.env === 'production' ? '\n\nนี่คือ PRODUCTION' : '');
+        tr('Connection นี้จะถูกตัด งานใน transaction ที่ยังไม่ commit จะถูก rollback', 'This connection will be closed. Work in a transaction that is not committed will be rolled back') +
+        (connection.env === 'production' ? tr('\n\nนี่คือ PRODUCTION', '\n\nThis is PRODUCTION') : '');
       if (!(await api.confirm(`Kill pid ${b.pid}?`, detail, 'Kill'))) return;
       setKilling(true);
       await api.killBackend(connection.id, b.pid!, b.key!).finally(() => setKilling(false));
@@ -67,7 +68,7 @@ export function ActivityDialog({ connection, onClose }: { connection: IConnectio
             ))}
           </tbody>
         </table>
-        {!activity?.backends.length && <p className="muted">{activity ? 'ไม่มี query ที่รันอยู่' : !error && 'กำลังโหลด…'}</p>}
+        {!activity?.backends.length && <p className="muted">{activity ? tr('ไม่มี query ที่รันอยู่', 'No queries are running') : !error && tr('กำลังโหลด…', 'Loading…')}</p>}
       </div>
       {target && <pre className="sql-preview">{target.query}</pre>}
       {error && (
@@ -78,7 +79,7 @@ export function ActivityDialog({ connection, onClose }: { connection: IConnectio
       <footer>
         <button disabled={killing} onClick={onClose}>Dismiss</button>
         <span className="muted grow">
-          {activity && activity.hidden > 0 && `มองไม่เห็นอีก ${activity.hidden} connection ของ user อื่น (ต้องมีสิทธิ์ pg_read_all_stats)`}
+          {activity && activity.hidden > 0 && tr(`มองไม่เห็นอีก ${activity.hidden} connection ของ user อื่น (ต้องมีสิทธิ์ pg_read_all_stats)`, `Connections of other users that you cannot see: ${activity.hidden} (needs pg_read_all_stats)`)}
         </span>
         <button disabled={busy} onClick={() => void refresh()}>
           Refresh

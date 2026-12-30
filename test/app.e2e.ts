@@ -445,7 +445,9 @@ test('closing a tab with an open transaction asks first', async () => {
 test('tables without a primary key and views are not editable', async () => {
   for (const [name, why] of [['no_pk', 'ไม่มี primary key'], ['rich', 'แก้ได้เฉพาะ table']]) {
     await menu('quick-open');
-    await page.getByLabel('ชื่อ table').fill(name);
+    // The field has the focus, so the name can be typed at once.
+    await page.waitForFunction(() => document.activeElement?.ariaLabel === 'ชื่อ table');
+    await page.keyboard.insertText(name);
     await page.keyboard.press('Enter');
     await page.getByText(why).locator('visible=true').waitFor();
     expect(await button('Row').count()).toBe(0);
@@ -768,7 +770,7 @@ test('formats and explains SQL', async () => {
 });
 
 test('themes apply, custom ones are saved, and everything survives a restart', async () => {
-  await button('Theme').click();
+  await button('ตั้งค่า').click();
   await button('ดำ/แดง').click();
   await shot('themes');
   const font = () => page.evaluate(() => getComputedStyle(document.body).fontFamily);
@@ -825,13 +827,76 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   await relation('users').click();
   expect(await page.evaluate(() => document.documentElement.dataset.mode)).toBe('dark');
   expect(await page.evaluate(() => document.documentElement.dataset.ui)).toBe('classic');
-  await button('Theme').click();
+  await button('ตั้งค่า').click();
   await button('Glass').click();
   expect(await page.getByLabel('แสงเงาพาดเฉียง').isChecked()).toBe(false);
   await page.keyboard.press('Escape');
   await newForm('form-dark');
   await cell('demo_3').click();
   await shot('table-dark');
+  expect(problems).toEqual([]);
+});
+
+test('switches to English, also in the main process and after a restart', async () => {
+  let form = page.getByRole('dialog');
+  /** Thai text left on screen, apart from what the user named. */
+  const thai = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('body *')]
+        .flatMap((el) => [
+          ...[...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent!),
+          ...['aria-label', 'title', 'placeholder'].map((name) => el.getAttribute(name) ?? ''),
+        ])
+        .filter((text) => /[\u0e00-\u0e7f]/.test(text.replace(/^ไทย$|ชมพู/, ''))),
+    );
+  const close = async () => {
+    await page.keyboard.press('Escape');
+    // By tag: a role is gone as soon as the dialog closes, a moment before the app has handled that.
+    await page.locator('dialog').waitFor({ state: 'detached' });
+  };
+  await menu('settings');
+  await shot('settings');
+  await form.getByLabel('ภาษา').selectOption('en');
+  await page.getByRole('dialog', { name: 'Settings' }).waitFor();
+  expect(await thai()).toEqual([]);
+  await shot('settings-en');
+  await close();
+  expect(await page.evaluate(() => document.documentElement.lang)).toBe('en');
+
+  await app.close();
+  await launch();
+  form = page.getByRole('dialog');
+  expect(await thai()).toEqual([]);
+  await button('dev').click();
+  await relation('users').click();
+  await cell('demo_3').click();
+  expect(await thai()).toEqual([]);
+  await shot('table-en');
+  await button('Structure').locator('visible=true').click();
+  expect(await thai()).toEqual([]);
+  await menu('new-query');
+  await page.locator('.cm-content:visible').click();
+  await page.keyboard.insertText('copy shop.users to stdout');
+  await button('Run').locator('visible=true').click();
+  await page.getByText('COPY through STDIN/STDOUT is not supported').waitFor();
+  expect(await thai()).toEqual([]);
+  for (const name of ['History', 'Save']) {
+    await button(name).locator('visible=true').click();
+    await form.waitFor();
+    expect(await thai()).toEqual([]);
+    await close();
+  }
+  for (const action of ['new-connection', 'quick-open', 'activity', 'settings'] as const) {
+    await menu(action);
+    await form.waitFor();
+    if (action === 'new-connection') await form.getByLabel('Connect through an SSH tunnel').check();
+    expect(await thai()).toEqual([]);
+    if (action === 'new-connection') await shot('form-en');
+    if (action !== 'settings') await close();
+  }
+  await form.getByLabel('Language').selectOption('th');
+  await page.getByRole('dialog', { name: 'ตั้งค่า' }).waitFor();
+  await close();
   expect(problems).toEqual([]);
 });
 

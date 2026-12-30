@@ -1,3 +1,4 @@
+import { tr } from './i18n';
 import type { TCell, TRow } from './types';
 
 export const DELIMITERS = [',', ';', '\t', '|'] as const;
@@ -74,7 +75,7 @@ export function csvReader(delimiter: string) {
       return rows;
     },
     end(): TRow[] {
-      if (inside && !pending) throw new Error('ไฟล์จบโดยที่เครื่องหมาย " ยังไม่ปิด');
+      if (inside && !pending) throw new Error(tr('ไฟล์จบโดยที่เครื่องหมาย " ยังไม่ปิด', 'The file ends inside a quoted field'));
       if (!row.length && cell === '' && !quoted) return [];
       row.push(cell === '' && !quoted ? null : cell);
       return [row];

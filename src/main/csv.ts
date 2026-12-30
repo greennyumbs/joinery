@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
+import { tr } from '../shared/i18n';
 import { csvReader, guessDelimiter } from '../shared/csv';
 import type { ICsv, TRow } from '../shared/types';
 
@@ -20,7 +21,7 @@ const versionOf = async (path: string) => {
 };
 /** The mapping and the encoding belong to the file as it was shown. */
 export async function assertUnchanged({ path, version }: ICsvFile) {
-  if ((await versionOf(path)) !== version) throw new Error('ไฟล์ถูกแก้หลังจากเปิดหน้าต่างนี้ กด “อ่านไฟล์ใหม่” ก่อน');
+  if ((await versionOf(path)) !== version) throw new Error(tr('ไฟล์ถูกแก้หลังจากเปิดหน้าต่างนี้ กด “อ่านไฟล์ใหม่” ก่อน', 'The file changed after this window opened. Press “Reload file” first'));
 }
 
 /** Chosen files, by id: the window never names a path to read. */
@@ -37,7 +38,7 @@ export class CsvFiles {
   reopen = (id: string, delimiter: string) => this.open(this.get(id).path, delimiter);
   get(id: string): ICsvFile {
     const file = this.files.get(id);
-    if (!file) throw new Error('ไม่พบไฟล์ ให้เลือกใหม่');
+    if (!file) throw new Error(tr('ไม่พบไฟล์ ให้เลือกใหม่', 'File not found. Choose it again'));
     return file;
   }
 }
@@ -66,7 +67,7 @@ export async function* rowsOf(path: string, encoding: string, delimiter: string,
       count++;
       if (row.length === 1 && row[0] === null && width !== 1) return void blanks.push(count);
       width ||= row.length;
-      if (row.length !== width) throw new Error(`แถวที่ ${count} ในไฟล์มี ${row.length} ช่อง แต่แถวแรกมี ${width} ช่อง`);
+      if (row.length !== width) throw new Error(tr(`แถวที่ ${count} ในไฟล์มี ${row.length} ช่อง แต่แถวแรกมี ${width} ช่อง`, `Row ${count} of the file has ${row.length} fields, but the first row has ${width}`));
       return true;
     });
   for await (const text of textOf(path, encoding)) yield check(reader.push(text));
@@ -88,7 +89,7 @@ export async function inspectCsv(path: string, delimiter?: string): Promise<Omit
         if (csv.sample.length < SAMPLE) csv.sample.push(...rows.slice(0, SAMPLE - csv.sample.length));
         csv.rows += rows.length;
       }
-      if (!csv.rows) csv.problem = 'ไฟล์นี้ว่าง';
+      if (!csv.rows) csv.problem = tr('ไฟล์นี้ว่าง', 'This file is empty');
       return csv;
     } catch (e) {
       // Not UTF-8: Excel on a Thai Windows saves CSV as Windows-874.
@@ -97,5 +98,5 @@ export async function inspectCsv(path: string, delimiter?: string): Promise<Omit
       return { ...csv, problem: (e as Error).message };
     }
   }
-  throw new Error('อ่านตัวหนังสือในไฟล์นี้ไม่ได้ ให้บันทึกเป็น CSV UTF-8 ก่อน');
+  throw new Error(tr('อ่านตัวหนังสือในไฟล์นี้ไม่ได้ ให้บันทึกเป็น CSV UTF-8 ก่อน', 'Cannot read the text in this file. Save it as CSV UTF-8 first'));
 }

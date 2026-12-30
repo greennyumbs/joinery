@@ -4,6 +4,7 @@ import { readdir, rename, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { Transform } from 'node:stream';
 import { promisify } from 'node:util';
+import { tr } from '../shared/i18n';
 import { ident, literal } from '../shared/sql';
 import type { IBackup, IRestore } from '../shared/types';
 import type { Database, ITarget } from './db';
@@ -25,7 +26,7 @@ async function findTools(): Promise<string> {
     }),
   );
   const best = found.sort((a, b) => b.version - a.version)[0];
-  if (!best?.version) throw new Error('ไม่พบ pg_dump ในเครื่องนี้ ติดตั้งก่อนด้วยคำสั่ง: brew install libpq');
+  if (!best?.version) throw new Error(tr('ไม่พบ pg_dump ในเครื่องนี้ ติดตั้งก่อนด้วยคำสั่ง: brew install libpq', 'pg_dump was not found on this Mac. Install it first with: brew install libpq'));
   return best.dir;
 }
 
@@ -80,8 +81,12 @@ const CHECK_PARTITIONS = `DO $$ DECLARE lost text; BEGIN
   IF lost IS NOT NULL THEN RAISE EXCEPTION '${LOST}%', lost; END IF;
 END $$;`;
 const lostPartitions = (names: string) =>
-  `เขียนทับไม่ได้ เพราะ partition หรือ table ลูกเหล่านี้ไม่ตรงกับในไฟล์ backup และจะหายหรือหลุดจาก table แม่: ${names}\n` +
-  'ให้ restore เป็น database ใหม่แทน หรือ แยกออกก่อน (DETACH PARTITION หรือ NO INHERIT)';
+  tr(
+    `เขียนทับไม่ได้ เพราะ partition หรือ table ลูกเหล่านี้ไม่ตรงกับในไฟล์ backup และจะหายหรือหลุดจาก table แม่: ${names}\n` +
+      'ให้ restore เป็น database ใหม่แทน หรือ แยกออกก่อน (DETACH PARTITION หรือ NO INHERIT)',
+    `Cannot replace: these partitions or child tables differ from the backup file and would be lost or cut off from their parent: ${names}\n` +
+      'Restore to a new database instead, or detach them first (DETACH PARTITION or NO INHERIT)',
+  );
 
 /** Fits the script's opening SET lines and its final COMMIT to this server; the data between passes untouched. */
 function adaptScript() {
@@ -118,7 +123,7 @@ function adaptScript() {
 }
 
 const within = <T>(ms: number, work: Promise<T>): Promise<T> =>
-  Promise.race([work, new Promise<never>((_, reject) => setTimeout(reject, ms, new Error('Server ไม่ตอบ')).unref())]);
+  Promise.race([work, new Promise<never>((_, reject) => setTimeout(reject, ms, new Error(tr('Server ไม่ตอบ', 'The server is not responding'))).unref())]);
 
 /** What every target already has. It stays, so its entries are left out of the restore. */
 const BLANK = ['SCHEMA - public', 'EXTENSION - plpgsql'];
@@ -209,7 +214,7 @@ async function committed({ pool }: ITarget, xid: string, error: string): Promise
   } catch {
     // Said below.
   }
-  throw new Error(`Connection หลุดก่อนรู้ผล อาจบันทึกไปแล้วหรือไม่ก็ได้ ให้ดูข้อมูลก่อนลองใหม่\n${error}`);
+  throw new Error(tr(`Connection หลุดก่อนรู้ผล อาจบันทึกไปแล้วหรือไม่ก็ได้ ให้ดูข้อมูลก่อนลองใหม่\n${error}`, `The connection was lost before the result was known. It may or may not have been saved, so check the data before trying again\n${error}`));
 }
 
 interface IExit {
@@ -268,7 +273,7 @@ export class Backups {
   async open(path: string): Promise<IBackup> {
     const toc = await this.contents(await findTools(), path);
     if (/^\d+; \d+ \d+ TABLE DATA /m.test(toc) && !/^\d+; \d+ \d+ TABLE (?!DATA |ATTACH )/m.test(toc)) {
-      throw new Error('ไฟล์นี้มีแต่ข้อมูล ไม่มีโครงสร้าง table (pg_dump --data-only) จึง restore ไม่ได้');
+      throw new Error(tr('ไฟล์นี้มีแต่ข้อมูล ไม่มีโครงสร้าง table (pg_dump --data-only) จึง restore ไม่ได้', 'This file holds only data and no table structure (pg_dump --data-only), so it cannot be restored'));
     }
     const field = (name: string) => toc.match(new RegExp(`^;\\s+${name}:? (.*)$`, 'm'))?.[1] ?? '';
     const id = randomUUID();
@@ -288,7 +293,7 @@ export class Backups {
       return (await run(join(tools, 'pg_restore'), ['-l', path], { maxBuffer: 1 << 28 })).stdout;
     } catch (e) {
       const reason = String((e as { stderr?: string }).stderr || (e as Error).message).trim();
-      throw new Error(`เปิดเป็นไฟล์ backup ไม่ได้ ใช้ได้เฉพาะไฟล์แบบ custom ของ pg_dump (-Fc) ไม่ใช่ไฟล์ .sql\n${reason}`);
+      throw new Error(tr(`เปิดเป็นไฟล์ backup ไม่ได้ ใช้ได้เฉพาะไฟล์แบบ custom ของ pg_dump (-Fc) ไม่ใช่ไฟล์ .sql\n${reason}`, `Cannot open this as a backup file. Only the custom format of pg_dump (-Fc) works, not .sql files\n${reason}`));
     }
   }
 
@@ -296,10 +301,10 @@ export class Backups {
   restore(id: string, file: string, { database, owners }: IRestore): Promise<void> {
     return this.job(async () => {
       const path = this.files.get(file);
-      if (!path) throw new Error('ไม่พบไฟล์ ให้เลือกใหม่');
+      if (!path) throw new Error(tr('ไม่พบไฟล์ ให้เลือกใหม่', 'File not found. Choose it again'));
       this.db.assertWritable(id);
       if (database === null && (await this.db.openTransactions(id))) {
-        throw new Error('มี transaction หรือ query ที่ยังไม่จบใน SQL tab ให้ COMMIT หรือ ROLLBACK ก่อน');
+        throw new Error(tr('มี transaction หรือ query ที่ยังไม่จบใน SQL tab ให้ COMMIT หรือ ROLLBACK ก่อน', 'A SQL tab has an unfinished transaction or query. COMMIT or ROLLBACK it first'));
       }
       const target = await this.db.target(id);
       const tools = await findTools();
@@ -310,13 +315,13 @@ export class Backups {
       this.stopIfCancelled();
       if (database === null) return this.load(tools, target, path, entries, undefined, ['--clean', '--if-exists'], owners);
 
-      if (Buffer.byteLength(database) > 63) throw new Error('ชื่อ database ยาวเกิน 63 bytes (อักษรไทยตัวละ 3 bytes)');
+      if (Buffer.byteLength(database) > 63) throw new Error(tr('ชื่อ database ยาวเกิน 63 bytes (อักษรไทยตัวละ 3 bytes)', 'The database name is longer than 63 bytes (a Thai letter takes 3)'));
       await target.pool.query(`CREATE DATABASE ${ident(database)} ${await localeOf(target)}`);
       try {
         await this.load(tools, target, path, entries, database, [], owners);
       } catch (e) {
         await within(15_000, target.pool.query(`DROP DATABASE ${ident(database)}`)).catch((drop: Error) => {
-          (e as Error).message += `\nลบ database ${database} ที่สร้างไว้ไม่ได้: ${drop.message}`;
+          (e as Error).message += tr(`\nลบ database ${database} ที่สร้างไว้ไม่ได้: ${drop.message}`, `\nCould not drop the new database ${database}: ${drop.message}`);
         });
         throw e;
       }
@@ -367,7 +372,7 @@ export class Backups {
   }
 
   private async job(work: () => Promise<void>): Promise<void> {
-    if (this.running) throw new Error('มี backup หรือ restore ที่ยังไม่จบ');
+    if (this.running) throw new Error(tr('มี backup หรือ restore ที่ยังไม่จบ', 'A backup or restore is still running'));
     this.cancelled = false;
     this.table = '';
     try {
@@ -378,7 +383,7 @@ export class Backups {
   }
 
   private stopIfCancelled() {
-    if (this.cancelled) throw new Error('ยกเลิกแล้ว');
+    if (this.cancelled) throw new Error(tr('ยกเลิกแล้ว', 'Cancelled'));
   }
 
   private check({ code, error }: IExit) {
@@ -386,8 +391,8 @@ export class Backups {
     this.stopIfCancelled();
     const lost = error.split(LOST)[1]?.split('\n')[0];
     if (lost) throw new Error(lostPartitions(lost));
-    const newer = /server version mismatch|unsupported version/.test(error) ? '\nอัปเดตก่อนด้วยคำสั่ง: brew upgrade libpq' : '';
-    throw new Error((error || `หยุดกลางทาง (code ${code})`) + newer);
+    const newer = /server version mismatch|unsupported version/.test(error) ? tr('\nอัปเดตก่อนด้วยคำสั่ง: brew upgrade libpq', '\nUpdate it first with: brew upgrade libpq') : '';
+    throw new Error((error || tr(`หยุดกลางทาง (code ${code})`, `Stopped before it finished (code ${code})`)) + newer);
   }
 
   private start(program: string, args: string[], env: NodeJS.ProcessEnv, stdio: StdioOptions) {

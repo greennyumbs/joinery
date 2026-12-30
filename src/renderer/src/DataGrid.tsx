@@ -1,6 +1,7 @@
 import { IconArrowDown, IconArrowUp, IconArrowUpRight, IconCheck, IconCopy, IconKey, IconX } from '@tabler/icons-react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from 'react';
+import { tr } from '../../shared/i18n';
 import { formatJson } from '../../shared/json';
 import { BOOL, exporter, readBool, toTsv } from '../../shared/export';
 import type { ISort, TCell, TExportFormat, TRow } from '../../shared/types';
@@ -163,17 +164,17 @@ export function DataGrid(props: IProps) {
     /** A reload while the menu was open means the row numbers are of other rows now. */
     const guarded = (change: () => void) => () => latestSource.current === from && change();
     void popup([
-      ...(many ? [] : [{ label: 'Copy ค่า', run: () => void api.copyText(value ?? '') }]),
+      ...(many ? [] : [{ label: tr('Copy ค่า', 'Copy Value'), run: () => void api.copyText(value ?? '') }]),
       { label: `Copy ${what}`, run: () => copyAs(list, 'tsv') },
-      { label: `Copy ${what} เป็น CSV`, run: () => copyAs(list, 'csv') },
-      { label: `Copy ${what} เป็น JSON`, run: () => copyAs(list, 'json') },
-      ...(toInsert ? [{ label: `Copy ${what} เป็น INSERT`, run: () => void api.copyText(toInsert(list)) }] : []),
+      { label: tr(`Copy ${what} เป็น CSV`, `Copy ${what} as CSV`), run: () => copyAs(list, 'csv') },
+      { label: tr(`Copy ${what} เป็น JSON`, `Copy ${what} as JSON`), run: () => copyAs(list, 'json') },
+      ...(toInsert ? [{ label: tr(`Copy ${what} เป็น INSERT`, `Copy ${what} as INSERT`), run: () => void api.copyText(toInsert(list)) }] : []),
       ...(many ? [] : [...(links?.(r, c) ?? []).map((l) => ({ label: l.label, run: l.open })), ...(cellMenu?.(r, c) ?? [])]).flatMap(
         (item, i) => (i ? [item] : [null, item]),
       ),
       ...(canEdit(c) || onToggleDelete ? [null] : []),
       ...(canEdit(c) && !many ? [{ label: 'Set NULL', disabled: value === null, run: guarded(() => onEdit!(r, c, null)) }] : []),
-      ...(onToggleDelete ? [{ label: `ลบ / เลิกลบ ${what}`, run: guarded(() => toggleDelete(list)) }] : []),
+      ...(onToggleDelete ? [{ label: tr(`ลบ / เลิกลบ ${what}`, `Delete / Undelete ${what}`), run: guarded(() => toggleDelete(list)) }] : []),
     ]);
   };
 
@@ -358,7 +359,7 @@ export function DataGrid(props: IProps) {
         </div>
       </div>
       {details.open && (
-        <aside className="inspector" aria-label="รายละเอียดแถว">
+        <aside className="inspector" aria-label={tr('รายละเอียดแถว', 'Row details')}>
           {cell ? (
             columns.map((column, c) => (
               <Field
@@ -378,7 +379,7 @@ export function DataGrid(props: IProps) {
               />
             ))
           ) : (
-            <p className="muted">คลิกแถวเพื่อดูทุก column</p>
+            <p className="muted">{tr('คลิกแถวเพื่อดูทุก column', 'Click a row to see every column')}</p>
           )}
         </aside>
       )}
@@ -410,7 +411,7 @@ function CellInput(props: {
       autoFocus
       className="td cell-input"
       style={{ width: props.width }}
-      aria-label="แก้ค่า"
+      aria-label={tr('แก้ค่า', 'Edit value')}
       value={props.value ?? ''}
       // Erasing what was typed gives back NULL or DEFAULT; an empty string has its own button in the row details.
       onChange={(e) => props.onEdit(e.target.value === '' && props.loaded == null ? props.loaded : e.target.value)}
@@ -481,19 +482,19 @@ function Field(props: {
           <button
             className="link"
             aria-label={value === null ? `Set empty ${column.name}` : `Set NULL ${column.name}`}
-            title={value === null ? 'ตั้งเป็นข้อความว่าง' : 'ตั้งเป็น NULL'}
+            title={value === null ? tr('ตั้งเป็นข้อความว่าง', 'Set to empty text') : tr('ตั้งเป็น NULL', 'Set to NULL')}
             onClick={() => {
               setDraft(null);
               onEdit(value === null ? '' : null);
             }}
           >
-            {value === null ? 'ว่าง' : 'NULL'}
+            {value === null ? tr('ว่าง', 'Empty') : 'NULL'}
           </button>
         )}
       </header>
       {isBool ? (
         <select
-          aria-label={`ค่า ${column.name}`}
+          aria-label={tr(`ค่า ${column.name}`, `Value of ${column.name}`)}
           disabled={!onEdit}
           value={props.hint ? 'default' : bool === undefined ? '' : bool ? 't' : 'f'}
           onChange={(e) => onEdit!(e.target.value === 'default' ? undefined : e.target.value || null)}
@@ -506,12 +507,12 @@ function Field(props: {
       ) : (
         <textarea
           ref={props.textarea}
-          aria-label={`ค่า ${column.name}`}
+          aria-label={tr(`ค่า ${column.name}`, `Value of ${column.name}`)}
           rows={1}
           spellCheck={false}
           readOnly={!onEdit}
           value={live ? draft : shown}
-          placeholder={value === null ? (props.hint ?? 'NULL') : 'ข้อความว่าง'}
+          placeholder={value === null ? (props.hint ?? 'NULL') : tr('ข้อความว่าง', 'empty text')}
           // As in a cell, erasing what was typed gives back NULL or DEFAULT.
           onChange={(e) => {
             setDraft(e.target.value);
@@ -519,7 +520,7 @@ function Field(props: {
           }}
         />
       )}
-      {mixed && props.onEdit && <p className="muted">มี \r ปนกับ \n แก้ผ่าน SQL แทน</p>}
+      {mixed && props.onEdit && <p className="muted">{tr('มี \\r ปนกับ \\n แก้ผ่าน SQL แทน', 'Has both \\r and \\n line breaks. Edit it with SQL instead')}</p>}
     </div>
   );
 }

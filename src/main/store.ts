@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TSavedTab, TUiStyle } from '../shared/types';
+import { tr } from '../shared/i18n';
+import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TLanguage, TSavedTab, TUiStyle } from '../shared/types';
 
 const MAX_HISTORY = 1000;
 
@@ -27,6 +28,7 @@ export class Store {
     connections: [],
     groups: [],
     themes: [],
+    language: 'th',
     themeId: 'system',
     ui: 'glass',
     reflection: true,
@@ -66,13 +68,13 @@ export class Store {
   }
 
   state(): IAppState {
-    const { connections, groups, themes, themeId, ui, reflection, details, savedQueries } = this.data;
-    return { connections, groups, themes, themeId, ui, reflection, details, savedQueries };
+    const { connections, groups, language, themes, themeId, ui, reflection, details, savedQueries } = this.data;
+    return { connections, groups, language, themes, themeId, ui, reflection, details, savedQueries };
   }
 
   connection(id: string): IConnection {
     const found = this.data.connections.find((c) => c.id === id);
-    if (!found) throw new Error('ไม่พบ connection นี้');
+    if (!found) throw new Error(tr('ไม่พบ connection นี้', 'Connection not found'));
     return found;
   }
 
@@ -139,6 +141,7 @@ export class Store {
       connections: this.data.connections.map((c) => (c.groupId === id ? { ...c, groupId: null } : c)),
     });
 
+  setLanguage = (language: TLanguage) => this.save({ language });
   setTheme = (themeId: string) => this.save({ themeId });
   setUi = (ui: TUiStyle) => this.save({ ui });
   setReflection = (reflection: boolean) => this.save({ reflection });
@@ -169,7 +172,7 @@ export class Store {
       } catch {
         // The next save replaces the tab, so keep what could not be read.
         copyFileSync(this.path, `${this.path}.locked-tabs`);
-        return { active: false, title: 'Query', sql: `-- ถอดรหัส tab นี้ไม่ได้ ข้อมูลเดิมเก็บไว้ที่ ${this.path}.locked-tabs` };
+        return { active: false, title: 'Query', sql: tr(`-- ถอดรหัส tab นี้ไม่ได้ ข้อมูลเดิมเก็บไว้ที่ ${this.path}.locked-tabs`, `-- Could not decrypt this tab. The original is kept in ${this.path}.locked-tabs`) };
       }
     });
   }

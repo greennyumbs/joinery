@@ -1,13 +1,14 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { tr } from '../../shared/i18n';
 import type { IAppState, ITheme } from '../../shared/types';
 
-export const PRESETS: ITheme[] = [
-  { id: 'white-red', name: 'ขาว/แดง', mode: 'light', accent: '#c8202f' },
-  { id: 'black-red', name: 'ดำ/แดง', mode: 'dark', accent: '#d92b3b' },
-  { id: 'white-green', name: 'ขาว/เขียว', mode: 'light', accent: '#1c7a4a' },
-  { id: 'black-blue', name: 'ดำ/น้ำเงิน', mode: 'dark', accent: '#2f6fd0' },
-  { id: 'white-violet', name: 'ขาว/ม่วง', mode: 'light', accent: '#6b46c1' },
-  { id: 'black-amber', name: 'ดำ/อำพัน', mode: 'dark', accent: '#d08a1d' },
+export const presets = (): ITheme[] => [
+  { id: 'white-red', name: tr('ขาว/แดง', 'White/Red'), mode: 'light', accent: '#c8202f' },
+  { id: 'black-red', name: tr('ดำ/แดง', 'Black/Red'), mode: 'dark', accent: '#d92b3b' },
+  { id: 'white-green', name: tr('ขาว/เขียว', 'White/Green'), mode: 'light', accent: '#1c7a4a' },
+  { id: 'black-blue', name: tr('ดำ/น้ำเงิน', 'Black/Blue'), mode: 'dark', accent: '#2f6fd0' },
+  { id: 'white-violet', name: tr('ขาว/ม่วง', 'White/Violet'), mode: 'light', accent: '#6b46c1' },
+  { id: 'black-amber', name: tr('ดำ/อำพัน', 'Black/Amber'), mode: 'dark', accent: '#d08a1d' },
 ];
 
 const dark = matchMedia('(prefers-color-scheme: dark)');
@@ -26,15 +27,17 @@ export function readableOn(hex: string): string {
 }
 
 export function resolveTheme(themeId: string, custom: ITheme[], prefersDark: boolean): ITheme {
-  return [...PRESETS, ...custom].find((t) => t.id === themeId) ?? PRESETS[prefersDark ? 1 : 0];
+  const all = presets();
+  return [...all, ...custom].find((t) => t.id === themeId) ?? all[prefersDark ? 1 : 0];
 }
 
 /** Every other colour in styles.css derives from the mode and the accent. */
-export function useTheme({ themeId, themes, ui, reflection }: IAppState) {
+export function useTheme({ language, themeId, themes, ui, reflection }: IAppState) {
   const prefersDark = useSyncExternalStore(subscribe, () => dark.matches);
   const { mode, accent } = resolveTheme(themeId, themes, prefersDark);
   useEffect(() => {
     const root = document.documentElement;
+    root.lang = language;
     root.dataset.ui = ui;
     root.dataset.reflection = reflection ? 'on' : 'off';
     root.dataset.mode = mode;
@@ -43,5 +46,5 @@ export function useTheme({ themeId, themes, ui, reflection }: IAppState) {
     root.style.setProperty('--on-ac', on);
     // Shading a button towards this keeps or raises the contrast of its label.
     root.style.setProperty('--off-ac', on === '#fff' ? '#000' : '#fff');
-  }, [ui, reflection, mode, accent]);
+  }, [language, ui, reflection, mode, accent]);
 }
