@@ -28,6 +28,9 @@ export interface ILink {
   open: () => void;
 }
 
+/** The first and the last column of a block of cells. */
+export type TSpan = [number, number];
+
 interface IProps {
   label: string;
   columns: IGridColumn[];
@@ -44,8 +47,8 @@ interface IProps {
   onToggleDelete?: (rows: number[]) => void;
   /** The rows a cell refers to through its foreign keys. */
   links?: (row: number, column: number) => ILink[];
-  /** Enables "copy as INSERT". */
-  toInsert?: (rows: number[]) => string;
+  /** Enables "copy as INSERT"; `span` limits it to some columns. */
+  toInsert?: (rows: number[], span: TSpan | null) => string;
   cellMenu?: (row: number, column: number) => TMenuItem[];
   rowClass?: (row: number) => string;
   isEdited?: (row: number, column: number) => boolean;
@@ -58,9 +61,17 @@ export function DataGrid(props: IProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [resized, setResized] = useState<Record<string, number>>({});
   const [selected, setSelected] = useState<{ r: number; c: number } | null>(null);
-  /** Whole rows picked by Shift, Cmd or the row number; empty while only a cell is selected. */
+  /** Rows picked by Shift, Cmd, the row number or a drag; empty while only a cell is selected. */
   const [picked, setPicked] = useState(NONE);
-  const anchor = useRef(0);
+  /** The columns of a dragged block; null when whole rows are picked. */
+  const [span, setSpan] = useState<TSpan | null>(null);
+  const inSpan = (c: number) => !!span && c >= span[0] && c <= span[1];
+  /** Where a range started; the selected cell is its other end. */
+  const anchor = useRef({ r: 0, c: 0 });
+  const unpick = () => {
+    setPicked(NONE);
+    setSpan(null);
+  };
   const [editing, setEditing] = useState(false);
   const [source, setSource] = useState(props.source);
   if (source !== props.source) {
@@ -68,8 +79,8 @@ export function DataGrid(props: IProps) {
     setEditing(false);
     // The same position may now hold another row, and the row details would keep typing into it.
     setSelected(null);
-    setPicked(NONE);
-    anchor.current = 0;
+    unpick();
+    anchor.current = { r: 0, c: 0 };
   }
   const latestSource = useRef(props.source);
   latestSource.current = props.source;
@@ -121,75 +132,138 @@ export function DataGrid(props: IProps) {
     new Set(Array.from({ length: Math.abs(a - b) + 1 }, (_, i) => Math.min(a, b) + i));
 
   const point = (r: number, c: number, rowsPicked = NONE) => {
-    anchor.current = r;
+    anchor.current = { r, c };
     setPicked(rowsPicked);
+    setSpan(null);
     setSelected({ r, c });
+  };
+
+  /** Picks from the anchor to this cell: whole rows, or only the columns between the two. */
+  const extend = (r: number, c: number, wholeRows: boolean) => {
+    // An open editor would follow the drag from cell to cell, and keep Cmd+C to itself.
+    setEditing(false);
+    scroller.current?.focus({ preventScroll: true });
+    const from = anchor.current;
+    const block = !wholeRows && (r !== from.r || c !== from.c);
+    setPicked(wholeRows || block ? range(from.r, r) : NONE);
+    setSpan(block ? [Math.min(from.c, c), Math.max(from.c, c)] : null);
+    setSelected({ r, c });
+  };
+
+  const drag = useRef<AbortController>(undefined);
+  useEffect(() => () => drag.current?.abort(), []);
+  /** Follows the mouse until its button is released. Past an edge the grid scrolls, faster the farther out. */
+  const track = (e: MouseEvent, r: number, c: number, wholeRows: boolean) => {
+    drag.current?.abort();
+    const stop = (drag.current = new AbortController());
+    const from = latestSource.current;
+    let last = { r, c };
+    let mouse: { x: number; y: number } | null = null;
+    const follow = () => {
+      const el = scroller.current;
+      // The rows of a reload are not the ones the drag began on.
+      if (!el || latestSource.current !== from) return stop.abort();
+      if (!mouse) return;
+      const box = el.getBoundingClientRect();
+      const head = (el.firstElementChild as HTMLElement).offsetHeight;
+      const [left, right, top, bottom] = [box.left + GUTTER, box.left + el.clientWidth - 1, box.top + head, box.top + el.clientHeight - 1];
+      const x = Math.max(left, Math.min(right, mouse.x));
+      const y = Math.max(top, Math.min(bottom, mouse.y));
+      el.scrollTop += (mouse.y - y) / 4;
+      if (!wholeRows) el.scrollLeft += (mouse.x - x) / 4;
+      const body = el.lastElementChild!.getBoundingClientRect();
+      const next = { r: clamp(Math.floor((y - body.top) / ROW_HEIGHT), rows.length), c };
+      if (!wholeRows) {
+        next.c = 0;
+        for (let end = body.left + GUTTER + widths[0]; x >= end && next.c < widths.length - 1; end += widths[next.c]) next.c++;
+      }
+      if (next.r !== last.r || next.c !== last.c) extend(next.r, next.c, wholeRows);
+      last = next;
+    };
+    // Every frame, not every move: past an edge it scrolls on while the mouse rests.
+    const loop = () => {
+      if (stop.signal.aborted) return;
+      follow();
+      requestAnimationFrame(loop);
+    };
+    const options = { signal: stop.signal };
+    const move = (m: globalThis.MouseEvent) => {
+      if (!(m.buttons & 1)) return stop.abort();
+      // A click that trembles inside its cell is no drag.
+      if (!mouse && Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 4) return;
+      if (!mouse) requestAnimationFrame(loop);
+      mouse = { x: m.clientX, y: m.clientY };
+    };
+    window.addEventListener('mousemove', move, options);
+    // A quick drag may end before its first frame.
+    window.addEventListener('mouseup', () => (follow(), stop.abort()), options);
+    window.addEventListener('blur', () => stop.abort(), options);
   };
 
   const press = (e: MouseEvent, r: number, c: number, wholeRow = false) => {
     // Ctrl+click is a right click on a Mac.
     if (e.button !== 0 || e.ctrlKey) return;
     if (e.shiftKey || e.metaKey || wholeRow) setEditing(false);
-    if (e.shiftKey && cell) {
-      setPicked(range(anchor.current, r));
-      setSelected({ r, c });
-    } else if (e.metaKey) {
+    if (e.shiftKey && cell) extend(r, c, wholeRow || !span);
+    else if (e.metaKey) {
       const next = new Set(picked.size || !cell ? picked : [cell.r]);
       if (next.has(r) && next.size > 1) next.delete(r);
       else next.add(r);
-      point(r, c, next);
+      return point(r, c, next);
     } else point(r, c, wholeRow ? new Set([r]) : NONE);
+    track(e, r, c, wholeRow || (e.shiftKey && !span));
   };
 
   const pickedRows = (set = picked) => [...set].filter((r) => r < rows.length).sort((a, b) => a - b);
 
-  const copyAs = (list: number[], format: TExportFormat | 'tsv') => {
-    const chosen = list.map((r) => rows[r]);
+  const part = <T,>(row: T[], cols: TSpan | null) => (cols ? row.slice(cols[0], cols[1] + 1) : row);
+  const copyAs = (list: number[], cols: TSpan | null, format: TExportFormat | 'tsv') => {
+    const chosen = list.map((r) => part(rows[r], cols));
     if (format === 'tsv') return void api.copyText(toTsv(chosen));
-    const { head, chunk, tail } = exporter(columns, format);
+    const { head, chunk, tail } = exporter(part(columns, cols), format);
     void api.copyText(head + chunk(chosen) + tail);
   };
 
-  const openMenu = (e: MouseEvent, r: number, c: number) => {
+  const openMenu = (e: MouseEvent, r: number, c: number, wholeRow = false) => {
     e.preventDefault();
     setEditing(false);
-    // A right click inside the picked rows acts on all of them.
-    const many = picked.has(r);
+    // A right click inside the picked rows or cells acts on all of them.
+    const many = picked.has(r) && (!span || (!wholeRow && inSpan(c)));
+    const cols = many ? span : null;
     if (many) setSelected({ r, c });
     else point(r, c);
     const list = many ? pickedRows() : [r];
-    const what = `${list.length.toLocaleString()} row`;
+    const count = `${list.length.toLocaleString()} row`;
+    const what = cols ? `${count} × ${cols[1] - cols[0] + 1} column` : count;
     const value = rows[r][c];
     const { cellMenu, links, onToggleDelete, source: from, toInsert } = props;
     /** A reload while the menu was open means the row numbers are of other rows now. */
     const guarded = (change: () => void) => () => latestSource.current === from && change();
     void popup([
       ...(many ? [] : [{ label: tr('Copy ค่า', 'Copy Value'), run: () => void api.copyText(value ?? '') }]),
-      { label: `Copy ${what}`, run: () => copyAs(list, 'tsv') },
-      { label: tr(`Copy ${what} เป็น CSV`, `Copy ${what} as CSV`), run: () => copyAs(list, 'csv') },
-      { label: tr(`Copy ${what} เป็น JSON`, `Copy ${what} as JSON`), run: () => copyAs(list, 'json') },
-      ...(toInsert ? [{ label: tr(`Copy ${what} เป็น INSERT`, `Copy ${what} as INSERT`), run: () => void api.copyText(toInsert(list)) }] : []),
+      { label: `Copy ${what}`, run: () => copyAs(list, cols, 'tsv') },
+      { label: tr(`Copy ${what} เป็น CSV`, `Copy ${what} as CSV`), run: () => copyAs(list, cols, 'csv') },
+      { label: tr(`Copy ${what} เป็น JSON`, `Copy ${what} as JSON`), run: () => copyAs(list, cols, 'json') },
+      ...(toInsert && !part(columns, cols).every((col) => col.readOnly) ? [{ label: tr(`Copy ${what} เป็น INSERT`, `Copy ${what} as INSERT`), run: () => void api.copyText(toInsert(list, cols)) }] : []),
       ...(many ? [] : [...(links?.(r, c) ?? []).map((l) => ({ label: l.label, run: l.open })), ...(cellMenu?.(r, c) ?? [])]).flatMap(
         (item, i) => (i ? [item] : [null, item]),
       ),
       ...(canEdit(c) || onToggleDelete ? [null] : []),
       ...(canEdit(c) && !many ? [{ label: 'Set NULL', disabled: value === null, run: guarded(() => onEdit!(r, c, null)) }] : []),
-      ...(onToggleDelete ? [{ label: tr(`ลบ / เลิกลบ ${what}`, `Delete / Undelete ${what}`), run: guarded(() => toggleDelete(list)) }] : []),
+      ...(onToggleDelete ? [{ label: tr(`ลบ / เลิกลบ ${count}`, `Delete / Undelete ${count}`), run: guarded(() => toggleDelete(list)) }] : []),
     ]);
   };
 
   const toggleDelete = (list: number[]) => {
     props.onToggleDelete!(list);
     // New rows disappear at once, so the picked numbers may now mean other rows.
-    setPicked(NONE);
+    unpick();
   };
 
-  const select = (r: number, c: number, extend = false) => {
+  const select = (r: number, c: number, grow = false) => {
     const next = { r: clamp(r, rows.length), c: clamp(c, columns.length) };
-    if (extend) {
-      setPicked(range(anchor.current, next.r));
-      setSelected(next);
-    } else point(next.r, next.c);
+    if (grow) extend(next.r, next.c, !span);
+    else point(next.r, next.c);
     virtual.scrollToIndex(next.r);
     const el = scroller.current;
     if (!el) return;
@@ -217,7 +291,8 @@ export function DataGrid(props: IProps) {
     if (e.metaKey && e.key === 'a' && rows.length) {
       e.preventDefault();
       if (!cell) setSelected({ r: 0, c: 0 });
-      anchor.current = 0;
+      anchor.current = { r: 0, c: 0 };
+      setSpan(null);
       setPicked(range(0, rows.length - 1));
       return;
     }
@@ -233,8 +308,8 @@ export function DataGrid(props: IProps) {
       Home: [r, 0],
       End: [r, columns.length - 1],
     };
-    if (moves[e.key]) select(...moves[e.key], e.shiftKey && moves[e.key][0] !== r);
-    else if (e.key === 'Escape' && picked.size) setPicked(NONE);
+    if (moves[e.key]) select(...moves[e.key], e.shiftKey && (!!span || moves[e.key][0] !== r));
+    else if (e.key === 'Escape' && picked.size) unpick();
     else if (cell && (e.key === 'Enter' || e.key === 'F2')) startEdit(r, c);
     else if (cell && (e.key === 'Delete' || e.key === 'Backspace') && props.onToggleDelete) toggleDelete(picked.size ? pickedRows() : [r]);
     else return;
@@ -272,7 +347,7 @@ export function DataGrid(props: IProps) {
         onCopy={(e) => {
           if (!cell || editing) return;
           e.preventDefault();
-          e.clipboardData.setData('text/plain', picked.size ? toTsv(pickedRows().map((r) => rows[r])) : (rows[cell.r][cell.c] ?? ''));
+          e.clipboardData.setData('text/plain', picked.size ? toTsv(pickedRows().map((r) => part(rows[r], span))) : (rows[cell.r][cell.c] ?? ''));
         }}
       >
         <div className="grid-head" role="row" style={{ width: total }}>
@@ -304,20 +379,21 @@ export function DataGrid(props: IProps) {
               key={r}
               role="row"
               aria-rowindex={r + 1}
-              aria-selected={picked.has(r)}
-              className={`tr ${r % 2 ? 'odd' : ''} ${props.rowClass?.(r) ?? ''} ${picked.has(r) ? 'picked' : cell?.r === r ? 'current' : ''}`}
+              aria-selected={picked.has(r) && !span}
+              className={`tr ${r % 2 ? 'odd' : ''} ${props.rowClass?.(r) ?? ''} ${span ? '' : picked.has(r) ? 'picked' : cell?.r === r ? 'current' : ''}`}
               style={{ transform: `translateY(${start}px)`, height: ROW_HEIGHT }}
             >
               <span
                 className="gutter"
                 style={{ width: GUTTER }}
                 onMouseDown={(e) => press(e, r, cell?.c ?? 0, true)}
-                onContextMenu={(e) => openMenu(e, r, cell?.c ?? 0)}
+                onContextMenu={(e) => openMenu(e, r, cell?.c ?? 0, true)}
               >
                 {(props.firstRow ?? 1) + r}
               </span>
               {rows[r].map((value, c) => {
                 const active = cell?.r === r && cell.c === c;
+                const inBlock = picked.has(r) && inSpan(c);
                 if (active && editing && canEdit(c)) {
                   return (
                     <CellInput
@@ -338,8 +414,8 @@ export function DataGrid(props: IProps) {
                   <div
                     key={c}
                     role="gridcell"
-                    aria-selected={active}
-                    className={`td ${active ? 'active' : ''} ${props.isEdited?.(r, c) ? 'edited' : ''} ${value === null ? 'null' : ''} ${link ? 'linked' : ''}`}
+                    aria-selected={active || inBlock}
+                    className={`td ${active ? 'active' : ''} ${inBlock ? 'in-block' : ''} ${props.isEdited?.(r, c) ? 'edited' : ''} ${value === null ? 'null' : ''} ${link ? 'linked' : ''}`}
                     style={{ width: widths[c] }}
                     onMouseDown={(e) => press(e, r, c)}
                     onContextMenu={(e) => openMenu(e, r, c)}

@@ -152,6 +152,7 @@
   & .tr:where(:hover) .td { background: color-mix(in srgb, var(--tx) 7%, transparent); }
   & .tr.current .td:where(:not(.edited)) { background: color-mix(in srgb, var(--tx) 10%, transparent); }
   & .tr.picked .td { background: color-mix(in srgb, var(--tx) 17%, transparent); }
+  & .td.in-block { box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--tx) 15%, transparent); }
   & .follow { background: var(--picked); box-shadow: none; }
   & .td.active { border-radius: 6px; outline-color: color-mix(in srgb, var(--tx) 80%, transparent); }
   & input.cell-input { padding: 0 8px; border: 0; border-radius: 6px; box-shadow: none; outline-color: var(--tx); }

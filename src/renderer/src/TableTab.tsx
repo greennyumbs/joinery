@@ -27,7 +27,7 @@ import {
   type TValues,
 } from '../../shared/types';
 import { api, messageOf } from './api';
-import { DataGrid, type ILink } from './DataGrid';
+import { DataGrid, type ILink, type TSpan } from './DataGrid';
 import { Modal, useMenu, type TMenuItem } from './ui';
 
 const PAGE = 300;
@@ -230,11 +230,11 @@ export function TableTab(props: IProps) {
     ];
   };
 
-  const toInsert = (targets: number[]) =>
+  const toInsert = (targets: number[], span: TSpan | null) =>
     targets
       .map((r) => {
         // Postgres refuses a value for generated columns.
-        const cells = columns.flatMap((col, c) => (col.readOnly || isDefault(r, c) ? [] : [[col.name, rows[r][c]]]));
+        const cells = columns.flatMap((col, c) => (col.readOnly || isDefault(r, c) || (span && (c < span[0] || c > span[1])) ? [] : [[col.name, rows[r][c]]]));
         return `${insertRow(schema, table, Object.fromEntries(cells), literal)};`;
       })
       .join('\n');

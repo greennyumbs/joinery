@@ -595,6 +595,105 @@ test('picks several rows to copy or delete', async () => {
   expect(await page.locator('.tr.deleted:visible').count()).toBe(0);
 });
 
+test('drags over cells to copy only those rows and columns', async () => {
+  const grid = page.locator('.grid:visible');
+  const box = async (text: string) => (await cell(text).boundingBox())!;
+  const blocks = () => page.locator('.td.in-block:visible').count();
+  const copy = () =>
+    grid.evaluate((el) => {
+      const clipboardData = new DataTransfer();
+      el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData('text/plain');
+    });
+  // Up and to the left, from body to user_id: the start may be any corner.
+  const [from, to] = [await box('third'), await box("it's")];
+  await page.mouse.move(from.x + 20, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(to.x - 20, to.y + 10, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(blocks).toBe(4);
+  expect(await page.locator('.tr.picked:visible').count()).toBe(0);
+  expect(await copy()).toBe("6\tit's\n\tthird");
+  await shot('block');
+  await choose('Copy 2 row × 2 column เป็น JSON');
+  await cell("it's").click({ button: 'right' });
+  await expect.poll(copied).toContain('third');
+  expect(JSON.parse(await copied())).toEqual([{ user_id: '6', body: "it's" }, { user_id: null, body: 'third' }]);
+  await choose('Copy 2 row × 2 column เป็น INSERT');
+  await cell("it's").click({ button: 'right' });
+  await expect.poll(copied).toContain('INSERT');
+  expect((await copied()).split('\n')[0]).toBe(`INSERT INTO "shop"."notes" ("user_id", "body") VALUES ('6', 'it''s');`);
+  // Shift extends a block from where it began, by mouse and by keyboard.
+  await cell('third').click();
+  expect(await blocks()).toBe(0);
+  await page.mouse.move(from.x + 20, from.y + 10);
+  await page.mouse.down();
+  // Back on its first cell nothing is picked.
+  await page.mouse.move(from.x + 20, from.y + 40, { steps: 3 });
+  await expect.poll(blocks).toBe(2);
+  await page.mouse.move(from.x + 20, from.y + 10, { steps: 3 });
+  await expect.poll(blocks).toBe(0);
+  await page.mouse.move(from.x + 20, from.y + 40, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(blocks).toBe(2);
+  await cell('first').click({ modifiers: ['Shift'] });
+  expect(await copy()).toBe("first\nit's\nthird");
+  await grid.focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  expect(await copy()).toBe("it's\nthird");
+  await page.keyboard.press('Escape');
+  expect(await blocks()).toBe(0);
+  // A drag that begins while a cell is being edited ends the edit.
+  await cell('first').dblclick();
+  await grid.locator('input').waitFor();
+  await page.mouse.move(from.x + 20, from.y - 20);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 20, from.y + 10, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(blocks).toBe(2);
+  expect(await grid.locator('input').count()).toBe(0);
+  expect(await grid.evaluate((el) => el === document.activeElement)).toBe(true);
+  expect(await copy()).toBe("it's\nthird");
+  // A generated column alone has nothing to insert.
+  const size = (await page.locator('.th:visible', { hasText: 'size' }).boundingBox())!;
+  await page.mouse.move(size.x + 20, from.y - 20);
+  await page.mouse.down();
+  await page.mouse.move(size.x + 20, from.y + 10, { steps: 3 });
+  await page.mouse.up();
+  await expect.poll(copy).toBe('4\n5');
+  await choose('');
+  await page.mouse.click(size.x + 20, from.y + 10, { button: 'right' });
+  const offered = await app.evaluate(() => (globalThis as unknown as { offered: string[] }).offered);
+  expect(offered).toContain('Copy 2 row × 1 column');
+  expect(offered.join()).not.toContain('INSERT');
+
+  // Held below the grid it scrolls on, and the row numbers pick whole rows.
+  await relation('users').click();
+  await page.locator('.tr:visible .gutter').first().waitFor();
+  const area = (await grid.boundingBox())!;
+  const drag = async (x: number) => {
+    await grid.evaluate((el) => el.scrollTo(0, 0));
+    await page.mouse.move(x, area.y + 45);
+    await page.mouse.down();
+    await page.mouse.move(x, area.y + area.height + 30, { steps: 4 });
+    await page.waitForFunction(() => document.querySelector('section:not([hidden]) .grid')!.scrollTop > 600);
+    await page.mouse.up();
+    const top = await grid.evaluate((el) => el.scrollTop);
+    await page.waitForTimeout(200);
+    expect(await grid.evaluate((el) => el.scrollTop)).toBe(top);
+    return (await copy()).split('\n');
+  };
+  const names = await drag(area.x + 52 + 100);
+  expect(names.length).toBeGreaterThan(30);
+  expect(names.every((name) => !name.includes('\t'))).toBe(true);
+  const whole = await drag(area.x + 20);
+  expect(whole.length).toBeGreaterThan(30);
+  expect(whole[0].split('\t')).toHaveLength(7);
+  await grid.evaluate((el) => el.scrollTo(0, 0));
+  await page.keyboard.press('Escape');
+  await relation('notes').click();
+});
+
 test('follows a foreign key and filters by a value', async () => {
   await choose('');
   await cell('third').click({ button: 'right' });
