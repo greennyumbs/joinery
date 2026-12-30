@@ -498,7 +498,7 @@ function Field(props: {
           value={props.hint ? 'default' : bool === undefined ? '' : bool ? 't' : 'f'}
           onChange={(e) => onEdit!(e.target.value === 'default' ? undefined : e.target.value || null)}
         >
-          {onEdit && loaded === undefined && <option value="default">DEFAULT</option>}
+          {(props.hint || (onEdit && loaded === undefined)) && <option value="default">DEFAULT</option>}
           <option value="">NULL</option>
           <option value="t">✓ true</option>
           <option value="f">✗ false</option>

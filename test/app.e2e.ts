@@ -64,7 +64,16 @@ const addConnection = async (name: string, group: string, env: string) => {
   await page.keyboard.press('Enter');
   expect(await page.getByRole('dialog').getByLabel('Port').inputValue()).toBe('55432');
   await page.getByRole('dialog').getByLabel('ชื่อ', { exact: true }).fill(name);
-  await page.getByRole('dialog').getByLabel('Group').selectOption({ label: group });
+  // The list is the app's own, so it takes real clicks. Escape closes it and leaves the dialog open.
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Group').click();
+  await page.getByRole('option', { name: group, exact: true }).waitFor();
+  await shot(`select-${name}`);
+  await page.keyboard.press('Escape');
+  await page.getByRole('option', { name: group, exact: true }).waitFor({ state: 'hidden' });
+  await form.getByLabel('Group').click();
+  await page.getByRole('option', { name: group, exact: true }).click();
+  expect(await form.getByLabel('Group').locator('option:checked').textContent()).toBe(group);
   await page.getByRole('dialog').getByLabel('Environment').selectOption(env);
   await button('Test').click();
   await page.getByText(/ต่อได้ PostgreSQL 17/).waitFor();
@@ -142,6 +151,14 @@ test('fills the form from a pasted TablePlus SSH URL', async () => {
     'Base Dev', 'development', 'db.example.com', 'app_dev', 's3cret', 'base_dev', 'require', '203.0.113.7', 'ec2-user', 'key',
   ]);
   expect(await value('Connection URL')).toBe('');
+  // The colour in the URL is not in the tray, so it gets a place of its own and keeps it.
+  const color = (name: string) => form.getByRole('radio', { name, exact: true });
+  expect(await color('สีเดิม').isChecked()).toBe(true);
+  await color('ม่วง').click();
+  expect(await color('ม่วง').isChecked()).toBe(true);
+  await shot('colors');
+  await color('สีเดิม').click();
+  expect(await color('สีเดิม').isChecked()).toBe(true);
   // Without a key file, Test must point at the empty field instead of trying.
   await button('Test').click();
   expect(await form.locator('input:invalid').count()).toBe(1);
@@ -729,6 +746,16 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   await button('ดำ/แดง').click();
   await page.keyboard.press('Escape');
   await shot('sql-dark-classic');
+  const newForm = async (name: string) => {
+    await menu('new-connection');
+    await page.getByRole('dialog').getByLabel('Environment').click();
+    await page.getByRole('option', { name: 'staging' }).waitFor();
+    await shot(name);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
+  };
+  await newForm('form-dark-classic');
   await app.close();
   expect(readFileSync(join(data, 'state.json'), 'utf8')).not.toContain('"test"');
   await launch();
@@ -744,6 +771,7 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   await button('Glass').click();
   expect(await page.getByLabel('แสงเงาพาดเฉียง').isChecked()).toBe(false);
   await page.keyboard.press('Escape');
+  await newForm('form-dark');
   await cell('demo_3').click();
   await shot('table-dark');
   expect(problems).toEqual([]);

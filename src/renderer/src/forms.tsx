@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { needsReconnect } from '../../shared/connection';
 import type { IAppState, IConnection, IGroup, ISecrets, ISshConfig, ITheme, TEnv, TSslMode } from '../../shared/types';
 import { parsePgUrl } from '../../shared/url';
@@ -7,6 +7,21 @@ import { PRESETS } from './theme';
 import { Modal } from './ui';
 
 const ENV_COLOR: Record<TEnv, string> = { local: '#2e9e62', development: '#2a9d9d', staging: '#3d7fd6', production: '#d98a00' };
+
+const COLORS: Record<string, string> = {
+  แดง: '#dc4545',
+  ส้ม: '#e2621b',
+  อำพัน: ENV_COLOR.production,
+  เขียวมะนาว: '#7c9f22',
+  เขียว: ENV_COLOR.local,
+  เขียวน้ำทะเล: ENV_COLOR.development,
+  ฟ้า: ENV_COLOR.staging,
+  คราม: '#5b5bd6',
+  ม่วง: '#8e4ec6',
+  ชมพู: '#d6409f',
+  น้ำตาล: '#9c6b4e',
+  เทา: '#7b8190',
+};
 
 export const newConnection = (groupId: string | null = null): IConnection => ({
   id: crypto.randomUUID(),
@@ -103,7 +118,7 @@ export function ConnectionForm(props: {
             }}
           />
         </label>
-        <label>
+        <label className="full">
           ชื่อ
           <input autoFocus value={conn.name} onChange={(e) => set({ name: e.target.value })} />
         </label>
@@ -133,10 +148,7 @@ export function ConnectionForm(props: {
             <option>production</option>
           </select>
         </label>
-        <label>
-          สี
-          <input type="color" value={conn.color} onChange={(e) => set({ color: e.target.value })} />
-        </label>
+        <ColorTray value={conn.color} onChange={(color) => set({ color })} />
         <label>
           Host
           <input required value={conn.host} onChange={(e) => set({ host: e.target.value.trim() })} />
@@ -264,6 +276,20 @@ export function ConnectionForm(props: {
         </footer>
       </form>
     </Modal>
+  );
+}
+
+function ColorTray({ value, onChange }: { value: string; onChange: (color: string) => void }) {
+  // A colour from a pasted URL or an older version stays on offer after another one is tried.
+  const other = useRef<string>(undefined);
+  if (!Object.values(COLORS).includes(value)) other.current = value;
+  return (
+    <fieldset className="full colors">
+      <legend>สี</legend>
+      {Object.entries({ ...COLORS, ...(other.current && { สีเดิม: other.current }) }).map(([name, color]) => (
+        <input key={name} type="radio" name="color" aria-label={name} title={name} style={{ background: color }} checked={color === value} onChange={() => onChange(color)} />
+      ))}
+    </fieldset>
   );
 }
 
