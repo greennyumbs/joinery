@@ -3,7 +3,9 @@ import { needsReconnect } from '../src/shared/connection';
 import { copyLine, csvReader, guessDelimiter } from '../src/shared/csv';
 import { exporter, toTsv } from '../src/shared/export';
 import { formatSql } from '../src/shared/format';
+import { record, startHistory, travel, type IHistory } from '../src/shared/history';
 import { formatJson } from '../src/shared/json';
+import { groupPartitions } from '../src/shared/partitions';
 import { literal, previewWrites, selectPage, splitSql, statementAt } from '../src/shared/sql';
 import { parsePgUrl } from '../src/shared/url';
 
@@ -212,4 +214,47 @@ test('csvReader reads the same rows wherever the pieces are cut', () => {
 
 test('toTsv quotes only what would break the cells apart', () => {
   expect(toTsv([['a', null, ''], ['x\ty', 'l1\nl2', 'q"']])).toBe('a\t\t\n"x\ty"\t"l1\nl2"\t"q"""');
+});
+
+test('groupPartitions puts partitions, and tables with a dated name, below their table', () => {
+  const relation = (name: string, parent?: string, kind: 'table' | 'view' = 'table') => ({ schema: 's', name, kind, estimate: 0, columns: [], parent });
+  const groups = (...list: ReturnType<typeof relation>[]) =>
+    groupPartitions(list).map((g) => [g.relation.name, ...g.partitions.map((p) => p.name)].join(' > '));
+  expect(groups(relation('bill'), relation('bill_t8_2026_11_18'), relation('bill_p202611'), relation('bill_2026_11'), relation('user_2'), relation('user'))).toEqual([
+    'bill > bill_t8_2026_11_18 > bill_p202611 > bill_2026_11',
+    'user_2',
+    'user',
+  ]);
+  // The database knows best: any name can be a partition, and a dated table can have its own.
+  expect(groups(relation('log'), relation('north', 'log'), relation('log_2026_11'), relation('log_2026_11_18', 'log_2026_11'))).toEqual([
+    'log > north',
+    'log_2026_11 > log_2026_11_18',
+  ]);
+  // Without its table, or below a view, a dated name is a table like any other.
+  expect(groups(relation('gone_2026_11_18'), relation('v', undefined, 'view'), relation('v_2026_11_18'))).toHaveLength(3);
+});
+
+test('history undoes typing by pauses, or a whole edit at once', () => {
+  type TState = Record<string, string>;
+  const at = (h: IHistory<TState>) => h.now.x ?? '';
+  let h = startHistory<TState>({});
+  h = record(h, { x: 'a' }, 'x', 0);
+  h = record(h, { x: 'ab' }, 'x', 100);
+  h = record(h, { x: 'abc' }, 'x', 5000);
+  expect(h.past).toHaveLength(2);
+  expect([at(travel(h, 'past', false)), at(travel(h, 'past', true))]).toEqual(['ab', '']);
+  // The same field edited again later is another edit.
+  const twice = record(h, { x: 'z' }, 'x again', 5100);
+  const back = travel(twice, 'past', true);
+  expect([at(back), at(travel(back, 'past', true)), at(travel(travel(back, 'past', true), 'future', true)), at(travel(back, 'future', true))]).toEqual(['abc', '', 'abc', 'z']);
+  // An equal state is no step and keeps what can be redone; a new one ends it.
+  expect(record(back, { x: 'abc' }, null, 6000)).toBe(back);
+  expect(record(back, { x: 'q' }, null, 6000).future).toEqual([]);
+  // Typed and erased changes nothing, so undo goes on to the step before it.
+  let erased = record(h, { x: 'abcd' }, 'y', 9000);
+  erased = record(erased, { x: 'abc' }, 'y', 20000);
+  expect(at(travel(erased, 'past', true))).toBe('');
+  // Erased at once, it leaves no step at all.
+  expect(record(record(h, { x: 'abcd' }, 'y', 9000), { x: 'abc' }, 'y', 9100).past).toEqual(h.past);
+  expect(travel(startHistory({}), 'past', true).now).toEqual({});
 });

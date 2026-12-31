@@ -6,14 +6,14 @@ import { formatJson } from '../../shared/json';
 import { BOOL, exporter, readBool, toTsv } from '../../shared/export';
 import type { ISort, TCell, TExportFormat, TRow } from '../../shared/types';
 import { api } from './api';
-import { popup, type TMenuItem } from './ui';
+import { PaneEdge, popup, type TMenuItem } from './ui';
 
 const ROW_HEIGHT = 26;
 const GUTTER = 52;
 const NONE: ReadonlySet<number> = new Set();
 
 /** The pane with every column of the selected row, one setting for all tabs. */
-export const DetailsContext = createContext({ open: true, set: (_open: boolean) => {} });
+export const DetailsContext = createContext({ open: true, set: (_open: boolean) => {}, resize: (_extra: number) => {} });
 
 export interface IGridColumn {
   name: string;
@@ -45,6 +45,8 @@ interface IProps {
   /** Identity of the loaded data. Row numbers mean other rows after it changes. */
   source: unknown;
   onToggleDelete?: (rows: number[]) => void;
+  /** Cmd+Z and Shift+Cmd+Z. Answers whether only the field being typed in changed. */
+  onUndo?: (redo: boolean, typing: boolean) => boolean;
   /** The rows a cell refers to through its foreign keys. */
   links?: (row: number, column: number) => ILink[];
   /** Enables "copy as INSERT"; `span` limits it to some columns. */
@@ -88,11 +90,14 @@ export function DataGrid(props: IProps) {
   /** The selected cell's own field in the row details. */
   const inspector = useRef<HTMLTextAreaElement>(null);
   const wantsInspector = useRef(false);
+  /** The pane shows while a cell is selected. */
+  const [inspecting, setInspecting] = useState(false);
   const focusInspector = () => {
     setEditing(false);
-    if (details.open) return inspector.current?.focus();
+    if (inspector.current) return inspector.current.focus();
     wantsInspector.current = true;
-    details.set(true);
+    setInspecting(true);
+    if (!details.open) details.set(true);
   };
   useEffect(() => {
     if (!wantsInspector.current || !inspector.current) return;
@@ -137,6 +142,26 @@ export function DataGrid(props: IProps) {
     setSpan(null);
     setSelected({ r, c });
   };
+
+  const selecting = !!cell;
+  useEffect(() => {
+    if (!selecting) return setInspecting(false);
+    // The pane takes at most 60% of the width. Where it may cover the cell just clicked, it waits for a second click.
+    const el = scroller.current!;
+    const right = GUTTER + widths.slice(0, cell!.c + 1).reduce((a, b) => a + b, 0) - el.scrollLeft;
+    const timer = setInterval(() => {
+      if (drag.current && !drag.current.signal.aborted) return;
+      clearInterval(timer);
+      setInspecting(true);
+    }, right < el.clientWidth * 0.4 ? 30 : 500);
+    return () => clearInterval(timer);
+  }, [selecting]); // eslint-disable-line react-hooks/exhaustive-deps
+  const inspected = details.open && inspecting && cell;
+  const covering = !!inspected;
+  useEffect(() => {
+    // Whole rows have no column to bring back.
+    if (covering && selected && !picked.size) reveal(selected.c);
+  }, [covering]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Picks from the anchor to this cell: whole rows, or only the columns between the two. */
   const extend = (r: number, c: number, wholeRows: boolean) => {
@@ -229,22 +254,27 @@ export function DataGrid(props: IProps) {
     setEditing(false);
     // A right click inside the picked rows or cells acts on all of them.
     const many = picked.has(r) && (!span || (!wholeRow && inSpan(c)));
-    const cols = many ? span : null;
     if (many) setSelected({ r, c });
     else point(r, c);
     const list = many ? pickedRows() : [r];
     const count = `${list.length.toLocaleString()} row`;
-    const what = cols ? `${count} × ${cols[1] - cols[0] + 1} column` : count;
     const value = rows[r][c];
     const { cellMenu, links, onToggleDelete, source: from, toInsert } = props;
     /** A reload while the menu was open means the row numbers are of other rows now. */
     const guarded = (change: () => void) => () => latestSource.current === from && change();
+    const copyMenu = (label: string, cols: TSpan | null) => ({
+      label,
+      items: [
+        { label: 'TSV', run: () => copyAs(list, cols, 'tsv') },
+        { label: 'CSV', run: () => copyAs(list, cols, 'csv') },
+        { label: 'JSON', run: () => copyAs(list, cols, 'json') },
+        ...(toInsert && !part(columns, cols).every((col) => col.readOnly) ? [{ label: 'INSERT', run: () => void api.copyText(toInsert(list, cols)) }] : []),
+      ],
+    });
     void popup([
       ...(many ? [] : [{ label: tr('Copy ค่า', 'Copy Value'), run: () => void api.copyText(value ?? '') }]),
-      { label: `Copy ${what}`, run: () => copyAs(list, cols, 'tsv') },
-      { label: tr(`Copy ${what} เป็น CSV`, `Copy ${what} as CSV`), run: () => copyAs(list, cols, 'csv') },
-      { label: tr(`Copy ${what} เป็น JSON`, `Copy ${what} as JSON`), run: () => copyAs(list, cols, 'json') },
-      ...(toInsert && !part(columns, cols).every((col) => col.readOnly) ? [{ label: tr(`Copy ${what} เป็น INSERT`, `Copy ${what} as INSERT`), run: () => void api.copyText(toInsert(list, cols)) }] : []),
+      ...(many && span ? [copyMenu(`Copy Selected Cells (${list.length.toLocaleString()} × ${span[1] - span[0] + 1}) As`, span)] : []),
+      copyMenu(many ? `Copy Selected Rows (${list.length.toLocaleString()}) As` : 'Copy Row As', null),
       ...(many ? [] : [...(links?.(r, c) ?? []).map((l) => ({ label: l.label, run: l.open })), ...(cellMenu?.(r, c) ?? [])]).flatMap(
         (item, i) => (i ? [item] : [null, item]),
       ),
@@ -260,18 +290,43 @@ export function DataGrid(props: IProps) {
     unpick();
   };
 
+  // On the window: after a click on a button that went away, nothing has the focus.
+  useEffect(() => {
+    const { onUndo } = props;
+    if (!onUndo) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      // The key code is the same in a Thai layout.
+      if (e.keyCode !== 90 || !e.metaKey || e.ctrlKey || e.altKey || e.isComposing || document.querySelector('dialog[open]')) return;
+      const target = e.target as HTMLElement;
+      const typing = target.matches('input, textarea');
+      // Other fields, such as a filter, undo their own text.
+      if (typing && !scroller.current!.parentElement!.contains(target)) return;
+      e.preventDefault();
+      if (onUndo(e.shiftKey, typing)) return;
+      // New rows may have come or gone, so the numbers may now mean other rows.
+      setEditing(false);
+      unpick();
+      scroller.current!.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  /** Scrolls sideways until the column is in view. */
+  const reveal = (c: number) => {
+    const el = scroller.current;
+    if (!el) return;
+    const left = widths.slice(0, c).reduce((a, b) => a + b, 0);
+    if (left < el.scrollLeft) el.scrollLeft = left;
+    else if (left + widths[c] + GUTTER > el.scrollLeft + el.clientWidth) el.scrollLeft = left + widths[c] + GUTTER - el.clientWidth;
+  };
+
   const select = (r: number, c: number, grow = false) => {
     const next = { r: clamp(r, rows.length), c: clamp(c, columns.length) };
     if (grow) extend(next.r, next.c, !span);
     else point(next.r, next.c);
     virtual.scrollToIndex(next.r);
-    const el = scroller.current;
-    if (!el) return;
-    const left = widths.slice(0, next.c).reduce((a, b) => a + b, 0);
-    if (left < el.scrollLeft) el.scrollLeft = left;
-    else if (left + widths[next.c] + GUTTER > el.scrollLeft + el.clientWidth) {
-      el.scrollLeft = left + widths[next.c] + GUTTER - el.clientWidth;
-    }
+    reveal(next.c);
   };
 
   // A new page or order starts from the top.
@@ -434,29 +489,26 @@ export function DataGrid(props: IProps) {
           ))}
         </div>
       </div>
-      {details.open && (
+      {inspected && <PaneEdge pane="details" label={tr('ปรับความกว้างรายละเอียดแถว', 'Resize row details')} onResize={details.resize} />}
+      {inspected && (
         <aside className="inspector" aria-label={tr('รายละเอียดแถว', 'Row details')}>
-          {cell ? (
-            columns.map((column, c) => (
-              <Field
-                key={`${cell.r}:${c}`}
-                textarea={c === cell.c ? inspector : undefined}
-                active={c === cell.c}
-                column={column}
-                value={rows[cell.r][c]}
-                loaded={props.loadedValue?.(cell.r, c)}
-                hint={props.placeholder?.(cell.r, c)}
-                edited={props.isEdited?.(cell.r, c)}
-                onFocus={() => {
-                  setEditing(false);
-                  setSelected({ r: cell.r, c });
-                }}
-                onEdit={canEdit(c) ? (value) => onEdit!(cell.r, c, value) : undefined}
-              />
-            ))
-          ) : (
-            <p className="muted">{tr('คลิกแถวเพื่อดูทุก column', 'Click a row to see every column')}</p>
-          )}
+          {columns.map((column, c) => (
+            <Field
+              key={`${inspected.r}:${c}`}
+              textarea={c === inspected.c ? inspector : undefined}
+              active={c === inspected.c}
+              column={column}
+              value={rows[inspected.r][c]}
+              loaded={props.loadedValue?.(inspected.r, c)}
+              hint={props.placeholder?.(inspected.r, c)}
+              edited={props.isEdited?.(inspected.r, c)}
+              onFocus={() => {
+                setEditing(false);
+                setSelected({ r: inspected.r, c });
+              }}
+              onEdit={canEdit(c) ? (value) => onEdit!(inspected.r, c, value) : undefined}
+            />
+          ))}
         </aside>
       )}
     </div>

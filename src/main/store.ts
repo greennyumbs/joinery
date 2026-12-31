@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tr } from '../shared/i18n';
-import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TLanguage, TSavedTab, TUiStyle } from '../shared/types';
+import type { IAppState, IConnection, IGroup, IHistoryItem, ISavedQuery, ISecrets, ITheme, TLanguage, TPane, TSavedTab, TUiStyle } from '../shared/types';
 
 const MAX_HISTORY = 1000;
 
@@ -33,6 +33,7 @@ export class Store {
     ui: 'glass',
     reflection: true,
     details: true,
+    paneExtra: { sidebar: 0, details: 0 },
     savedQueries: [],
     history: [],
     secrets: {},
@@ -68,8 +69,8 @@ export class Store {
   }
 
   state(): IAppState {
-    const { connections, groups, language, themes, themeId, ui, reflection, details, savedQueries } = this.data;
-    return { connections, groups, language, themes, themeId, ui, reflection, details, savedQueries };
+    const { connections, groups, language, themes, themeId, ui, reflection, details, paneExtra, savedQueries } = this.data;
+    return { connections, groups, language, themes, themeId, ui, reflection, details, paneExtra, savedQueries };
   }
 
   connection(id: string): IConnection {
@@ -146,6 +147,7 @@ export class Store {
   setUi = (ui: TUiStyle) => this.save({ ui });
   setReflection = (reflection: boolean) => this.save({ reflection });
   setDetails = (details: boolean) => this.save({ details });
+  setPaneExtra = (pane: TPane, extra: number) => this.save({ paneExtra: { ...this.data.paneExtra, [pane]: extra } });
   saveTheme = (theme: ITheme) => this.save({ themes: upsert(this.data.themes, theme), themeId: theme.id });
   deleteTheme = (id: string) =>
     this.save({

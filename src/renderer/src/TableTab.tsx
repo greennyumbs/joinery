@@ -8,7 +8,8 @@ import {
   IconTrash,
   IconUpload,
 } from '@tabler/icons-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
+import { record, startHistory, travel } from '../../shared/history';
 import { tr } from '../../shared/i18n';
 import { insertRow, literal, previewWrites } from '../../shared/sql';
 import {
@@ -65,7 +66,15 @@ export function TableTab(props: IProps) {
   const [sort, setSort] = useState<ISort | null>(null);
   const [offset, setOffset] = useState(0);
   const [count, setCount] = useState<string | null>(null);
-  const [edits, setEdits] = useState<IEdits>(NO_EDITS);
+  const [history, setHistory] = useState(() => startHistory(NO_EDITS));
+  const edits = history.now;
+  /** Goes up whenever the focus moves, so that edits before and after it are undone apart. */
+  const visit = useRef(0);
+  const focused = useRef<EventTarget>(null);
+  const setEdits = (change: (prev: IEdits) => IEdits, key: string | null = null) => {
+    const at = Date.now();
+    setHistory((h) => record(h, change(h.now), key, at));
+  };
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,7 +120,7 @@ export function TableTab(props: IProps) {
       if (id !== request.current) return false;
       setStructure(s);
       setPage(result);
-      setEdits(NO_EDITS);
+      setHistory(startHistory(NO_EDITS));
       setSort(next.sort);
       setApplied(next.filters);
       setOffset(next.offset);
@@ -185,7 +194,22 @@ export function TableTab(props: IProps) {
       const change = value === undefined || page!.rows[r][c] === value ? rest : { ...rest, [column]: value };
       const { [r]: _row, ...others } = prev.updates;
       return { ...prev, updates: Object.keys(change).length ? { ...others, [r]: change } : others };
-    });
+    }, `${visit.current}:${r}:${c}`);
+  };
+
+  const onFocus = (e: FocusEvent) => {
+    // Coming back from another app focuses the same field again.
+    if (e.target !== focused.current) visit.current++;
+    focused.current = e.target;
+  };
+
+  /** While typing it goes back a few letters at a time, elsewhere by whole edits. Answers false if anything but the field being typed in changed. */
+  const undo = (redo: boolean, typing: boolean): boolean => {
+    const to = redo ? 'future' : 'past';
+    if (!history[to].length) return true;
+    const stays = typing && !!history[to].at(-1)?.key?.startsWith(`${visit.current}:`);
+    setHistory((h) => travel(h, to, !stays));
+    return stays;
   };
 
   /** Marks the rows, or unmarks them when every one is marked already. New rows just go away. */
@@ -266,7 +290,7 @@ export function TableTab(props: IProps) {
     try {
       const n = await api.commitChanges(connectionId, changes());
       setNotice(tr(`Commit แล้ว ${n} รายการ`, `Committed: ${n}`));
-      setEdits(NO_EDITS);
+      setHistory(startHistory(NO_EDITS));
       setCount(null);
       await reload();
     } catch (e) {
@@ -305,7 +329,7 @@ export function TableTab(props: IProps) {
   const estimate = !applied.length && relation.estimate >= 0 ? `~${relation.estimate.toLocaleString()}` : '?';
 
   return (
-    <section className="tab-body" hidden={!active} aria-label={`${schema}.${table}`}>
+    <section className="tab-body" hidden={!active} aria-label={`${schema}.${table}`} onFocus={onFocus}>
       {view === 'data' && (
         <form
           className="filters"
@@ -370,6 +394,7 @@ export function TableTab(props: IProps) {
             onSort={(column) => void load({ sort: nextSort(column), offset: 0 })}
             onEdit={editable ? edit : undefined}
             onToggleDelete={editable ? toggleDelete : undefined}
+            onUndo={active && !busy ? undo : undefined}
             links={links}
             cellMenu={cellMenu}
             toInsert={toInsert}
@@ -424,7 +449,9 @@ export function TableTab(props: IProps) {
         {editCount > 0 && (
           <span className="edit-actions">
             <span className="pending">{tr('แก้ค้าง', 'Pending edits:')} {editCount}</span>
-            <button onClick={() => setEdits(NO_EDITS)}>Discard</button>
+            <button title={tr('ทิ้งทั้งหมด (Cmd+Z ย้อนทีละขั้น)', 'Discard all (Cmd+Z undoes one step)')} onClick={() => setEdits(() => NO_EDITS)}>
+              Discard
+            </button>
             <button onClick={() => setPreview(true)}>Preview SQL</button>
             <button className="primary" disabled={busy} title="Cmd+S" onClick={() => void commit()}>
               Commit

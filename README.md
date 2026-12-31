@@ -39,6 +39,7 @@ The app is not signed by Apple, so macOS blocks the first launch. Open System Se
 - A restore runs in one transaction. Replacing a database drops and recreates what the file holds and leaves everything else; it fails, changing nothing, if a newer object depends on something it must drop, or if a partition, or the parent of an inherited table, is not in the file. Restoring into a new database touches nothing that exists. Settings and grants of the database itself, and subscriptions, are never in a backup. A publication made after the backup loses the tables that a restore replaces.
 - `production` connections start read-only. That prevents accidents; it is not a security boundary. Use a read-only database role for that.
 - The pane on the right shows every column of the selected row, and edits them. The button at the top right, or Option+Cmd+0, opens and closes it.
+- Cmd+Z takes back edits that were not committed, one at a time, also after Discard; Shift+Cmd+Z brings them back. A reload or a commit starts over.
 - Cmd+. lists what the server is running, for every client. Kill ends the whole connection, on a read-only connection too, and refuses if it has moved on to another transaction. Seeing or killing the queries of other users needs the rights PostgreSQL asks for (`pg_read_all_stats`, `pg_signal_backend`).
 - Each SQL tab has its own connection, so `BEGIN`, `SET` and temp tables last between runs.
 - Open tabs and unsaved SQL are kept per connection and return when it opens again. Row edits that were not committed are not kept.

@@ -62,6 +62,8 @@ export interface IHistoryItem {
   ok: boolean;
 }
 
+export type TPane = 'sidebar' | 'details';
+
 export interface IAppState {
   connections: IConnection[];
   groups: IGroup[];
@@ -75,6 +77,8 @@ export interface IAppState {
   reflection: boolean;
   /** Whether the pane with every column of the selected row is open. */
   details: boolean;
+  /** Pixels each side pane is wider than its smallest width. */
+  paneExtra: Record<TPane, number>;
   savedQueries: ISavedQuery[];
 }
 
@@ -93,6 +97,8 @@ export interface IRelation {
   /** Planner estimate; -1 when never analyzed. */
   estimate: number;
   columns: string[];
+  /** The partitioned table this belongs to, the topmost one when nested. */
+  parent?: string;
 }
 
 export interface IColumn {
@@ -266,8 +272,8 @@ export interface ICsvImport {
   emptyAsNull: boolean;
 }
 
-/** null draws a separator. */
-export type TMenuEntry = { label: string; enabled: boolean } | null;
+/** null draws a separator. `id` is what choosing the entry answers with. */
+export type TMenuEntry = { id: number; label: string; enabled: boolean; submenu?: TMenuEntry[] } | null;
 
 export interface IApi {
   getState(): Promise<IAppState>;
@@ -283,6 +289,7 @@ export interface IApi {
   setUi(ui: TUiStyle): Promise<IAppState>;
   setReflection(on: boolean): Promise<IAppState>;
   setDetails(on: boolean): Promise<IAppState>;
+  setPaneExtra(pane: TPane, extra: number): Promise<IAppState>;
   saveTheme(theme: ITheme): Promise<IAppState>;
   deleteTheme(id: string): Promise<IAppState>;
   saveQuery(query: ISavedQuery): Promise<IAppState>;

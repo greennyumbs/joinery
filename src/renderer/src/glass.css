@@ -98,7 +98,7 @@
     /* Mixed towards the canvas first, so no connection colour can drown the text above it. */
     --lit: color-mix(in srgb, var(--conn) 72%, var(--canvas));
     --reflection: linear-gradient(112deg, transparent 11%, var(--gleam) 11.1%, var(--gleam-end) 27%, transparent 27.1%);
-    grid-template: 52px minmax(0, 1fr) / 276px minmax(0, 1fr);
+    grid-template: 52px minmax(0, 1fr) / auto minmax(0, 1fr);
     background:
       var(--reflection),
       radial-gradient(620px 460px at 6% -6%, color-mix(in srgb, var(--lit) var(--glow), transparent), transparent 76%),
@@ -112,10 +112,13 @@
   /* No backdrop-filter: it took some 400 MB of GPU memory, and the backdrop is a soft gradient already. */
   & .sidebar, & main { border-radius: 18px; box-shadow: var(--float); }
   & .sidebar {
+    min-width: 252px; width: calc(252px + var(--sidebar-extra));
     margin: 0 12px 12px; padding: 12px 10px; gap: 6px; border: 0;
     /* The same reflection as the canvas, shifted by this pane's own offset so the edges line up. */
     background: var(--reflection) -12px -52px / 100vw 100vh no-repeat, var(--pane);
   }
+  /* In the gap between the two rounded panes. */
+  & .pane-edge.of-sidebar { margin: 18px 2px 30px 0; }
   & .heading { padding: 6px 0 0 8px; font-weight: 600; }
   & .row { border-radius: 99px; }
   & .row .main { padding: 5px 10px; gap: 8px; }
@@ -156,7 +159,7 @@
   & .follow { background: var(--picked); box-shadow: none; }
   & .td.active { border-radius: 6px; outline-color: color-mix(in srgb, var(--tx) 80%, transparent); }
   & input.cell-input { padding: 0 8px; border: 0; border-radius: 6px; box-shadow: none; outline-color: var(--tx); }
-  & .inspector { width: 272px; }
+  & .inspector { min-width: 272px; width: calc(272px + var(--details-extra)); }
   & .field { padding: 5px 12px 8px; }
 
   & .cm-editor { background: none; }

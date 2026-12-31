@@ -91,13 +91,24 @@ option::checkmark { content: ''; order: 1; width: 5px; height: 9px; margin: -3px
 @keyframes spin { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
 
-.app { height: 100%; display: grid; grid-template: 44px minmax(0, 1fr) / 240px minmax(0, 1fr); user-select: none; }
+.app { height: 100%; display: grid; grid-template: 44px minmax(0, 1fr) / auto minmax(0, 1fr); user-select: none; }
 .titlebar { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 86px; background: var(--side); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
 .titlebar button { -webkit-app-region: no-drag; }
-.titlebar > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.titlebar > :not(.grow) { flex: none; }
+/* Names stay on one line. The address gives way first. */
+.titlebar > :is(b, .muted) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.titlebar > .muted { flex-shrink: 1000; }
+main { grid-area: 2 / 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 
-.sidebar { display: flex; flex-direction: column; min-height: 0; padding: 8px; gap: 4px; background: var(--side); border-right: 1px solid var(--line); }
+/* The second limit leaves the tables what the smallest window gives them, so the bottom bar always fits. */
+.sidebar { grid-area: 2 / 1; min-width: 240px; width: calc(240px + var(--sidebar-extra)); max-width: min(45vw, 100vw - 568px); display: flex; flex-direction: column; min-height: 0; padding: 8px; gap: 4px; background: var(--side); border-right: 1px solid var(--line); }
+.pane-edge { position: relative; z-index: 3; flex: none; width: 8px; cursor: col-resize; touch-action: none; }
+.pane-edge.of-sidebar { grid-area: 2 / 1; justify-self: end; margin-right: -4px; }
+.pane-edge.of-details { margin: 0 -7px 0 -1px; }
+.pane-edge::after { content: ''; position: absolute; inset: 0 3px; border-radius: 2px; transition: background 0.15s; }
+.pane-edge.of-details::after { inset: 0 6px 0 0; }
+.pane-edge:is(:hover, :active, :focus-visible)::after { background: color-mix(in srgb, var(--tx) 45%, transparent); }
+.pane-edge:focus-visible { outline: none; }
 .heading { display: flex; align-items: center; padding: 4px 4px 0; color: var(--mut); font-size: 12px; }
 .heading span { flex: 1; }
 .connections { overflow: auto; flex: 0 1 auto; max-height: 45%; min-height: 60px; padding-bottom: 12px; }
@@ -108,6 +119,8 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 /* The line ties connections to their group; those without one start at the edge, below a divider. */
 .members { margin-left: 14px; padding-left: 7px; border-left: 1px solid color-mix(in srgb, var(--tx) 24%, transparent); }
 .members .row { margin-left: 0; }
+.relations .members { margin-left: 28px; }
+.row .fold { flex: none; gap: 2px; padding: 2px 6px; color: var(--mut); font-size: 11px; }
 .connections > div + .loose:not(:empty) { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .row:hover { background: color-mix(in srgb, var(--tx) 6%, transparent); }
 .row.selected { background: var(--sel); color: var(--ac-tx); font-weight: 500; }
@@ -167,8 +180,7 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .td.null { color: var(--mut); font-style: italic; }
 .td.active { outline: 2px solid var(--ac); outline-offset: -2px; }
 input.cell-input { border-radius: 0; border: 0; padding: 0 8px; font: inherit; outline: 2px solid var(--ac); outline-offset: -2px; }
-.inspector { width: 260px; flex: none; overflow: hidden auto; padding: 6px 0; border-left: 1px solid var(--line); background: var(--side); }
-.inspector > p { padding: 10px; }
+.inspector { min-width: 260px; width: calc(260px + var(--details-extra)); max-width: 60%; flex: none; overflow: hidden auto; padding: 6px 0; border-left: 1px solid var(--line); background: var(--side); }
 .field { padding: 5px 10px 7px; }
 .field.active { background: color-mix(in srgb, var(--tx) 6%, transparent); }
 .field header { display: flex; align-items: center; gap: 6px; min-height: 24px; }

@@ -36,12 +36,15 @@ async function askSavePath(name: string, format: TExportFormat | 'dump'): Promis
 
 function showMenu(entries: TMenuEntry[]): Promise<number | null> {
   return new Promise((resolve) => {
-    const template = entries.map((entry, i): MenuItemConstructorOptions =>
+    const build = (entry: TMenuEntry): MenuItemConstructorOptions => {
+      if (!entry) return { type: 'separator' };
+      const { id, enabled, submenu } = entry;
       // A single & would be read as a mnemonic.
-      entry ? { label: entry.label.replaceAll('&', '&&'), enabled: entry.enabled, click: () => resolve(i) } : { type: 'separator' },
-    );
+      const label = entry.label.replaceAll('&', '&&');
+      return submenu ? { label, enabled, submenu: submenu.map(build) } : { label, enabled, click: () => resolve(id) };
+    };
     // Closing may be reported before the click that caused it.
-    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => setTimeout(resolve, 200, null) });
+    Menu.buildFromTemplate(entries.map(build)).popup({ window: win!, callback: () => setTimeout(resolve, 200, null) });
   });
 }
 
@@ -72,6 +75,7 @@ function createApi(store: Store, db: Database, backups: Backups): IApi {
     setUi: async (ui) => store.setUi(ui),
     setReflection: async (on) => store.setReflection(on),
     setDetails: async (on) => store.setDetails(on),
+    setPaneExtra: async (pane, extra) => store.setPaneExtra(pane, extra),
     saveTheme: async (theme) => store.saveTheme(theme),
     deleteTheme: async (id) => store.deleteTheme(id),
     saveQuery: async (query) => store.saveQuery(query),

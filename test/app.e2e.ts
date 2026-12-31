@@ -43,16 +43,17 @@ const cell = (text: string) => page.getByRole('gridcell', { name: text, exact: t
 const one = async (sql: string) => (await db.query({ text: sql, rowMode: 'array' })).rows[0]?.[0];
 
 const relation = (name: string) => page.locator('.relations').getByRole('button', { name, exact: true });
-/** Picks an entry whenever a native menu opens, and records every entry offered. */
+/** Picks an entry whenever a native menu opens, and records every entry offered. One in a submenu is "Menu > Entry". */
 const choose = (label: string) =>
   app.evaluate(({ Menu, clipboard }, l) => {
     const seen = globalThis as unknown as { offered: string[]; copied: string };
     // The developer's own clipboard stays untouched.
     clipboard.writeText = (text: string) => void (seen.copied = text);
     Menu.prototype.popup = function (options) {
-      seen.offered = this.items.filter((i) => i.enabled).map((i) => i.label);
+      const all = this.items.flatMap((i) => (i.submenu ? i.submenu.items.map((s) => ({ path: `${i.label} > ${s.label}`, item: s })) : { path: i.label, item: i }));
+      seen.offered = all.filter(({ item }) => item.enabled && item.type !== 'separator').map(({ path }) => path);
       options?.callback?.();
-      this.items.find((i) => i.label === l)?.click();
+      all.find(({ path }) => path === l)?.item.click();
     };
   }, label);
 const copied = () => app.evaluate(() => (globalThis as unknown as { copied: string }).copied);
@@ -315,7 +316,11 @@ test('edits JSON in the inspector, and a conflict keeps the pending edits', asyn
 test('shows and edits every column of the selected row, and the pane can be closed', async () => {
   const pane = page.getByRole('complementary', { name: 'รายละเอียดแถว' }).locator('visible=true');
   const field = (name: string) => pane.getByLabel(`ค่า ${name}`, { exact: true });
+  // Without a selected row there is nothing to show.
+  await menu('refresh');
+  await pane.waitFor({ state: 'detached' });
   await cell('demo_5').click();
+  await pane.waitFor();
   expect(await pane.locator('header b').allTextContents()).toEqual(['id', 'username', 'status', 'balance', 'meta', 'created_at', 'enabled']);
   expect(await Promise.all(['id', 'username', 'balance', 'enabled'].map((n) => field(n).inputValue()))).toEqual(['5', 'demo_5', '6.25', 't']);
   // Typing in a field of another column edits that column of the same row, not the selected cell.
@@ -360,6 +365,9 @@ test('shows and edits every column of the selected row, and the pane can be clos
   await page.waitForFunction(() => !document.querySelector('.pending'));
   expect(await one(`select concat_ws('|', status, enabled) from shop.users where username = 'fresh'`)).toBe('active|t');
   await db.query(`delete from shop.users where username = 'fresh'`);
+  await page.locator('.grid:visible').evaluate((el) => el.scrollTo(0, 0));
+  await cell('demo_5').click();
+  await pane.waitFor();
   await button('รายละเอียดแถว').click();
   await pane.waitFor({ state: 'detached' });
   await menu('details');
@@ -369,8 +377,96 @@ test('shows and edits every column of the selected row, and the pane can be clos
   expect(JSON.parse(readFileSync(join(data, 'state.json'), 'utf8')).details).toBe(false);
 });
 
-test('an open cell editor never writes to another row or loses text', async () => {
+test('Cmd+Z takes back what was not committed, step by step', async () => {
   await menu('details');
+  const pending = async () => ((await page.locator('.pending:visible').count()) ? (await page.locator('.pending:visible').textContent())!.replace(/\D/g, '') : '0');
+  const [undo, redo] = [() => page.keyboard.press('Meta+z'), () => page.keyboard.press('Meta+Shift+z')];
+  const input = page.getByLabel('แก้ค่า');
+  // The End key scrolls on a Mac.
+  const caretToEnd = () => input.evaluate((el: HTMLInputElement) => el.setSelectionRange(99, 99));
+  await cell('demo_7').dblclick();
+  await caretToEnd();
+  await page.keyboard.type('xy');
+  await page.keyboard.press('Enter');
+  await cell('demo_8').click();
+  await page.keyboard.press('Delete');
+  await button('Row').click();
+  await expect.poll(pending).toBe('3');
+  // The new row, the delete, then the whole typed text.
+  await undo();
+  await expect.poll(pending).toBe('2');
+  await undo();
+  await expect.poll(pending).toBe('1');
+  expect(await page.locator('.tr.deleted:visible').count()).toBe(0);
+  await undo();
+  await expect.poll(pending).toBe('0');
+  // Adding the row had scrolled to it.
+  await page.locator('.grid:visible').evaluate((el) => el.scrollTo(0, 0));
+  await cell('demo_7').waitFor();
+  await undo();
+  await redo();
+  await cell('demo_7xy').waitFor();
+  await redo();
+  await expect.poll(pending).toBe('2');
+  // Discard can be taken back too, although its button is gone and nothing has the focus.
+  await button('Discard').click();
+  await expect.poll(pending).toBe('0');
+  await undo();
+  await expect.poll(pending).toBe('2');
+  await undo();
+  await undo();
+  await expect.poll(pending).toBe('0');
+
+  // While typing, only the last letters go and the editor stays open.
+  await cell('demo_7').dblclick();
+  await caretToEnd();
+  await page.keyboard.type('one');
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('two');
+  await undo();
+  await expect.poll(() => input.inputValue()).toBe('demo_7one');
+  await undo();
+  await expect.poll(() => input.inputValue()).toBe('demo_7');
+  await undo();
+  expect(await input.count()).toBe(1);
+  await page.keyboard.press('Escape');
+  // Typed and erased in one row, undo takes back all of the edit before it, not its last letters.
+  await cell('demo_7').dblclick();
+  await caretToEnd();
+  await page.keyboard.type('one');
+  await page.waitForTimeout(1100);
+  await page.keyboard.type('two');
+  await page.keyboard.press('Enter');
+  await cell('demo_8').dblclick();
+  await caretToEnd();
+  await page.keyboard.type('x');
+  await page.keyboard.press('Backspace');
+  await undo();
+  await expect.poll(pending).toBe('0');
+  expect(await input.count()).toBe(0);
+  // From a field where nothing was typed it takes back the last edit, wherever that was.
+  await cell('demo_8').click();
+  await page.keyboard.press('Delete');
+  await page.getByLabel('ค่า status', { exact: true }).locator('visible=true').click();
+  await undo();
+  await expect.poll(pending).toBe('0');
+  expect(await page.locator('.grid:visible').evaluate((el) => el === document.activeElement)).toBe(true);
+  // A filter keeps its own undo, and a reload starts over.
+  await cell('demo_8').click();
+  await page.keyboard.press('Delete');
+  await button('Filter').click();
+  await undo();
+  expect(await pending()).toBe('1');
+  await answer(0);
+  await button('ลบ filter').click();
+  await expect.poll(pending).toBe('0');
+  await button('ลบ filter').waitFor({ state: 'detached' });
+  await undo();
+  await page.waitForTimeout(100);
+  expect(await pending()).toBe('0');
+});
+
+test('an open cell editor never writes to another row or loses text', async () => {
   await button('odd').click();
   await cell('n2').click();
   await page.keyboard.press('Delete');
@@ -564,12 +660,12 @@ test('picks several rows to copy or delete', async () => {
     return clipboardData.getData('text/plain');
   });
   expect(tsv).toBe('1\t5\tfirst\t5\n3\t\tthird\t5');
-  await choose('Copy 2 row เป็น JSON');
+  await choose('Copy Selected Rows (2) As > JSON');
   await cell('third').click({ button: 'right' });
   await expect.poll(copied).toContain('"body": "third"');
   expect(JSON.parse(await copied())[0]).toEqual({ id: 1, user_id: '5', body: 'first', size: 5 });
   // Outside the picked rows a right click means that row, and generated columns cannot be inserted.
-  await choose('Copy 1 row เป็น INSERT');
+  await choose('Copy Row As > INSERT');
   await cell("it's").click({ button: 'right' });
   await expect.poll(copied).toBe(`INSERT INTO "shop"."notes" ("id", "user_id", "body") VALUES ('2', '6', 'it''s');`);
   await page.keyboard.press('Meta+a');
@@ -615,11 +711,17 @@ test('drags over cells to copy only those rows and columns', async () => {
   expect(await page.locator('.tr.picked:visible').count()).toBe(0);
   expect(await copy()).toBe("6\tit's\n\tthird");
   await shot('block');
-  await choose('Copy 2 row × 2 column เป็น JSON');
+  // The same block offers its cells alone, or its rows with every column.
+  await choose('Copy Selected Rows (2) As > JSON');
   await cell("it's").click({ button: 'right' });
   await expect.poll(copied).toContain('third');
+  expect(JSON.parse(await copied())).toEqual([{ id: 2, user_id: '6', body: "it's", size: 4 }, { id: 3, user_id: null, body: 'third', size: 5 }]);
+  expect(await blocks()).toBe(4);
+  await choose('Copy Selected Cells (2 × 2) As > JSON');
+  await cell("it's").click({ button: 'right' });
+  await expect.poll(copied).not.toContain('size');
   expect(JSON.parse(await copied())).toEqual([{ user_id: '6', body: "it's" }, { user_id: null, body: 'third' }]);
-  await choose('Copy 2 row × 2 column เป็น INSERT');
+  await choose('Copy Selected Cells (2 × 2) As > INSERT');
   await cell("it's").click({ button: 'right' });
   await expect.poll(copied).toContain('INSERT');
   expect((await copied()).split('\n')[0]).toBe(`INSERT INTO "shop"."notes" ("user_id", "body") VALUES ('6', 'it''s');`);
@@ -663,9 +765,11 @@ test('drags over cells to copy only those rows and columns', async () => {
   await expect.poll(copy).toBe('4\n5');
   await choose('');
   await page.mouse.click(size.x + 20, from.y + 10, { button: 'right' });
-  const offered = await app.evaluate(() => (globalThis as unknown as { offered: string[] }).offered);
-  expect(offered).toContain('Copy 2 row × 1 column');
-  expect(offered.join()).not.toContain('INSERT');
+  const [cells, rows] = ['Copy Selected Cells (2 × 1) As', 'Copy Selected Rows (2) As'];
+  expect((await offered()).filter((l) => l.startsWith('Copy'))).toEqual([
+    ...['TSV', 'CSV', 'JSON'].map((f) => `${cells} > ${f}`),
+    ...['TSV', 'CSV', 'JSON', 'INSERT'].map((f) => `${rows} > ${f}`),
+  ]);
 
   // Held below the grid it scrolls on, and the row numbers pick whole rows.
   await relation('users').click();
@@ -691,6 +795,34 @@ test('drags over cells to copy only those rows and columns', async () => {
   expect(whole[0].split('\t')).toHaveLength(7);
   await grid.evaluate((el) => el.scrollTo(0, 0));
   await page.keyboard.press('Escape');
+  // Rows picked by number or Cmd+A leave the columns where they are.
+  await menu('refresh');
+  await page.locator('.inspector:visible').waitFor({ state: 'detached' });
+  const resize = (w: number, h: number) =>
+    app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), [w, h] as [number, number]);
+  await resize(820, 700);
+  await page.waitForFunction(() => innerWidth <= 820);
+  await grid.evaluate((el) => el.scrollTo(200, 0));
+  const across = await grid.evaluate((el) => el.scrollLeft);
+  expect(across).toBeGreaterThan(20);
+  await page.locator('.tr:visible .gutter').nth(2).click();
+  await page.locator('.inspector:visible').waitFor();
+  await page.waitForTimeout(100);
+  expect(await grid.evaluate((el) => el.scrollLeft)).toBe(across);
+  // A slow double click near the right edge still edits the cell.
+  await menu('refresh');
+  await page.locator('.inspector:visible').waitFor({ state: 'detached' });
+  await resize(1280, 820);
+  await page.waitForFunction(() => innerWidth >= 1200);
+  await grid.evaluate((el) => el.scrollTo(0, 0));
+  const far = (await page.locator('.tr:visible').first().locator('.td').nth(5).boundingBox())!;
+  await page.mouse.click(far.x + 20, far.y + 10);
+  await page.waitForTimeout(350);
+  await page.mouse.dblclick(far.x + 20, far.y + 10);
+  await grid.locator('input').waitFor();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await grid.evaluate((el) => el.scrollTo(0, 0));
   await relation('notes').click();
 });
 
@@ -936,6 +1068,139 @@ test('themes apply, custom ones are saved, and everything survives a restart', a
   expect(problems).toEqual([]);
 });
 
+test('widens the side panes, down to their first size', async () => {
+  await button('users').first().click();
+  await cell('demo_3').click();
+  const sidebar = page.locator('.sidebar');
+  const details = page.locator('.inspector:visible');
+  const edge = (name: string) => page.getByRole('separator', { name }).locator('visible=true');
+  const width = async (pane: typeof sidebar) => (await pane.boundingBox())!.width;
+  const drag = async (name: string, by: number) => {
+    const at = (await edge(name).boundingBox())!;
+    await page.mouse.move(at.x + 4, at.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 4 + by, at.y + 200, { steps: 4 });
+    await page.mouse.up();
+  };
+  const saved = () => JSON.parse(readFileSync(join(data, 'state.json'), 'utf8')).paneExtra;
+  expect([await width(sidebar), await width(details)]).toEqual([252, 272]);
+  await drag('ปรับความกว้างแถบซ้าย', 90);
+  await drag('ปรับความกว้างรายละเอียดแถว', -120);
+  expect([await width(sidebar), await width(details)]).toEqual([342, 392]);
+  await expect.poll(saved).toEqual({ sidebar: 90, details: 120 });
+  await shot('panes-wide');
+  // Past either limit it stops, and the next drag starts from what is seen.
+  await drag('ปรับความกว้างแถบซ้าย', 900);
+  const widest = await width(sidebar);
+  expect(widest).toBeLessThan(600);
+  // A small window takes the width back while it lasts.
+  const resize = (w: number, h: number) =>
+    app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), [w, h] as [number, number]);
+  await resize(820, 520);
+  await expect.poll(() => width(sidebar)).toBe(252);
+  await resize(1280, 820);
+  await expect.poll(() => width(sidebar)).toBe(widest);
+  await drag('ปรับความกว้างแถบซ้าย', -50);
+  expect(await width(sidebar)).toBeCloseTo(widest - 50, 0);
+  await drag('ปรับความกว้างแถบซ้าย', -900);
+  expect(await width(sidebar)).toBe(252);
+  await edge('ปรับความกว้างรายละเอียดแถว').dblclick();
+  expect(await width(details)).toBe(272);
+  await edge('ปรับความกว้างแถบซ้าย').focus();
+  await page.keyboard.press('ArrowRight');
+  expect(await width(sidebar)).toBe(268);
+  await expect.poll(saved).toEqual({ sidebar: 16, details: 0 });
+});
+
+test('folds partitions below their table, and long names stay on one line', async () => {
+  await db.query(`create table shop.bill_tx (id int, at date) partition by range (at);
+    create table shop.bill_tx_t8_2026_11_18 partition of shop.bill_tx for values from ('2026-11-18') to ('2026-11-19');
+    create table shop.bill_tx_t8_2026_11_19 partition of shop.bill_tx for values from ('2026-11-19') to ('2026-11-20');
+    insert into shop.bill_tx values (1, '2026-11-18')`);
+  await menu('refresh');
+  const fold = page.getByRole('button', { name: 'Partition ของ bill_tx', exact: true });
+  await fold.waitFor();
+  const day = relation('bill_tx_t8_2026_11_18');
+  const other = relation('bill_tx_t8_2026_11_19');
+  expect([await fold.textContent(), await day.count(), await fold.getAttribute('aria-expanded')]).toEqual(['2', 0, 'false']);
+  await fold.click();
+  await other.waitFor();
+  await day.click();
+  await cell('2026-11-18').waitFor();
+  await shot('partitions');
+  // Folded again, the one on screen stays in sight.
+  await fold.click();
+  await other.waitFor({ state: 'detached' });
+  expect(await day.isVisible()).toBe(true);
+  const search = page.getByRole('searchbox');
+  await search.fill('11_19');
+  await other.waitFor();
+  expect([await relation('bill_tx').isVisible(), await day.count()]).toEqual([true, 0]);
+  await search.fill('');
+  await menu('close-tab');
+  await db.query('drop table shop.bill_tx');
+  await menu('refresh');
+  await fold.waitFor({ state: 'detached' });
+
+  const title = page.locator('.titlebar b');
+  const height = (await title.boundingBox())!.height;
+  await title.evaluate((el) => (el.textContent = 'A connection with quite a long name '.repeat(3)));
+  expect((await title.boundingBox())!.height).toBe(height);
+  const fits = await page.locator('.titlebar').evaluate((bar) => bar.scrollWidth <= bar.clientWidth);
+  expect(fits).toBe(true);
+  await shot('title-long');
+  await title.evaluate((el) => (el.textContent = 'dev'));
+});
+
+test('the menu of a tab closes it, the others, or one side', async () => {
+  const names = () => page.locator('.tabs .tab').allTextContents();
+  const front = () => page.locator('.tabs .tab.selected').textContent();
+  const tab = (name: string) => page.locator('.tabs .tab').filter({ hasText: new RegExp(`^${name}$`) });
+  const pick = async (name: string, label: string) => {
+    await choose(label);
+    await tab(name).click({ button: 'right' });
+  };
+  const closes = ['Close Tab', 'Close Other Tabs', 'Close Tabs to the Right', 'Close Tabs to the Left'];
+
+  await relation('users').click();
+  await pick('users', 'Close Other Tabs');
+  await expect.poll(names).toEqual(['users']);
+  await pick('users', '');
+  expect(await offered()).toEqual(['New Tab', 'Close Tab']);
+  await pick('users', 'New Tab');
+  await expect.poll(names).toEqual(['users', 'Query 1']);
+  for (const name of ['odd', 'notes']) await relation(name).click();
+  await expect.poll(names).toEqual(['users', 'Query 1', 'odd', 'notes']);
+  await pick('odd', '');
+  expect(await offered()).toEqual(['New Tab', ...closes]);
+  // Opening the menu does not switch tabs, and neither does closing one in the background.
+  await pick('users', 'Close Tab');
+  await expect.poll(names).toEqual(['Query 1', 'odd', 'notes']);
+  expect(await front()).toBe('notes');
+  // The one on screen is closed: its nearest neighbour comes to the front.
+  await pick('odd', 'Close Tabs to the Right');
+  await expect.poll(names).toEqual(['Query 1', 'odd']);
+  await expect.poll(front).toBe('odd');
+
+  await tab('Query 1').click();
+  await page.locator('.cm-content:visible').click();
+  await page.keyboard.insertText('begin;');
+  await page.keyboard.press('Meta+Enter');
+  await page.getByText('transaction เปิดค้าง').waitFor();
+  await answer(1);
+  await pick('odd', 'Close Tabs to the Left');
+  // Long enough for the refused close to have happened.
+  await page.waitForTimeout(300);
+  expect(await names()).toEqual(['Query 1', 'odd']);
+  await answer(0);
+  await pick('odd', 'Close Tabs to the Left');
+  await expect.poll(names).toEqual(['odd']);
+  await expect.poll(front).toBe('odd');
+  await page.getByRole('grid').locator('visible=true').waitFor();
+  await pick('odd', 'Close Tab');
+  await expect.poll(names).toEqual([]);
+});
+
 test('switches to English, also in the main process and after a restart', async () => {
   let form = page.getByRole('dialog');
   /** Thai text left on screen, apart from what the user named. */
@@ -965,6 +1230,7 @@ test('switches to English, also in the main process and after a restart', async 
   await app.close();
   await launch();
   form = page.getByRole('dialog');
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(268);
   expect(await thai()).toEqual([]);
   await button('dev').click();
   await relation('users').click();

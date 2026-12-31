@@ -1,8 +1,8 @@
 import { IconCode, IconLayoutSidebarRight, IconLock, IconLockOpen, IconSearch, IconSettings, IconTable, IconX } from '@tabler/icons-react';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { setLang, tr } from '../../shared/i18n';
 import { relation as sqlName } from '../../shared/sql';
-import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TSavedTab } from '../../shared/types';
+import type { IAppState, IBackup, IConnection, ICsv, IFilter, IGroup, IRelation, IStructure, TPane, TSavedTab } from '../../shared/types';
 import { ActivityDialog } from './ActivityDialog';
 import { api, messageOf } from './api';
 import { BackupDialog, RestoreDialog } from './BackupDialogs';
@@ -13,7 +13,7 @@ import { QueryTab } from './QueryTab';
 import { relationKey, Sidebar, type ISession } from './Sidebar';
 import { TableTab } from './TableTab';
 import { useTheme } from './theme';
-import { Modal, popup, TabBoundary, useMenu } from './ui';
+import { Modal, PaneEdge, popup, TabBoundary, useMenu } from './ui';
 
 /**
  * `filters` are the applied ones, `linked` marks a tab opened through a foreign key,
@@ -220,13 +220,29 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
       { label: 'Restore database…', disabled: !isOpen || !s.writable, run: () => void chooseBackup(c) },
     ]);
   };
-  const closeTab = async (tab: TTab) => {
-    if (!(await confirmDiscard([tab.id]))) return;
+  const closeTabs = async (closing: TTab[]) => {
+    const ids = closing.map((t) => t.id);
+    if (!(await confirmDiscard(ids))) return;
+    setTabs((all) => all.filter((t) => !ids.includes(t.id)));
+    setUnsaved((u) => Object.fromEntries(Object.entries(u).filter(([tab]) => !ids.includes(tab))));
+    if (!activeTab || !ids.includes(activeTab.id)) return;
+    // The nearest tab that stays, the one on the right first.
+    const at = myTabs.indexOf(activeTab);
+    const stays = (t: TTab) => !ids.includes(t.id);
+    const next = myTabs.slice(at).find(stays) ?? myTabs.slice(0, at).findLast(stays);
+    if (next) activate(next);
+  };
+  const tabMenu = (tab: TTab) => {
     const at = myTabs.indexOf(tab);
-    setTabs((all) => all.filter((t) => t.id !== tab.id));
-    setUnsaved(({ [tab.id]: _closed, ...rest }) => rest);
-    const next = myTabs[at + 1] ?? myTabs[at - 1];
-    if (tab.id === activeTab?.id && next) activate(next);
+    const close = (label: string, closing: TTab[]) => ({ label, disabled: !closing.length, run: () => void closeTabs(closing) });
+    void popup([
+      { label: 'New Tab', run: () => newQuery() },
+      null,
+      close('Close Tab', [tab]),
+      close('Close Other Tabs', myTabs.filter((t) => t !== tab)),
+      close('Close Tabs to the Right', myTabs.slice(at + 1)),
+      close('Close Tabs to the Left', myTabs.slice(0, at)),
+    ]);
   };
 
   const toggleWritable = async () => {
@@ -238,9 +254,17 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     }
   };
 
+  const resizePane = useCallback(
+    (pane: TPane, extra: number) => void api.setPaneExtra(pane, extra).then(setState, (e) => setError(messageOf(e))),
+    [setState],
+  );
   const details = useMemo(
-    () => ({ open: state.details, set: (on: boolean) => void api.setDetails(on).then(setState, (e) => setError(messageOf(e))) }),
-    [state.details, setState],
+    () => ({
+      open: state.details,
+      set: (on: boolean) => void api.setDetails(on).then(setState, (e) => setError(messageOf(e))),
+      resize: (extra: number) => resizePane('details', extra),
+    }),
+    [state.details, setState, resizePane],
   );
   const addConnection = () => setDialog({ kind: 'connection', connection: newConnection(connection?.groupId), isNew: true });
 
@@ -257,7 +281,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
     settings: () => setDialog({ kind: 'settings' }),
     'new-query': () => newQuery(),
     'quick-open': () => session?.status === 'open' && setDialog({ kind: 'open' }),
-    'close-tab': () => activeTab && void closeTab(activeTab),
+    'close-tab': () => activeTab && void closeTabs([activeTab]),
     refresh: () => void refreshRelations(),
   });
 
@@ -267,13 +291,22 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
   };
 
   return (
-    <div className="app" style={{ '--conn': connection?.color ?? 'var(--ac)' } as CSSProperties}>
+    <div
+      className="app"
+      style={
+        {
+          '--conn': connection?.color ?? 'var(--ac)',
+          '--sidebar-extra': `${state.paneExtra.sidebar}px`,
+          '--details-extra': `${state.paneExtra.details}px`,
+        } as CSSProperties
+      }
+    >
       <header className="titlebar">
         {connection ? (
           <>
             <i className="dot on" style={{ color: connection.color }} />
-            <b>{connection.name}</b>
-            <span className="muted">
+            <b title={connection.name}>{connection.name}</b>
+            <span className="muted" title={`${connection.host}:${connection.port}/${connection.database || connection.user}`}>
               {connection.host}:{connection.port}/{connection.database || connection.user}
             </span>
             <span className={`tag ${connection.env === 'production' ? 'warn' : ''}`}>{connection.env}</span>
@@ -326,11 +359,12 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
         onRelationMenu={relationMenu}
         onConnectionMenu={connectionMenu}
       />
+      <PaneEdge pane="sidebar" label={tr('ปรับความกว้างแถบซ้าย', 'Resize sidebar')} onResize={(extra) => resizePane('sidebar', extra)} />
       <main>
         {myTabs.length > 0 && (
           <div className="tabs">
             {myTabs.map((t) => (
-              <div key={t.id} className={`tab ${t.id === activeTab?.id ? 'selected' : ''}`}>
+              <div key={t.id} onContextMenu={() => tabMenu(t)} className={`tab ${t.id === activeTab?.id ? 'selected' : ''}`}>
                 <button aria-current={t.id === activeTab?.id} onClick={() => activate(t)}>
                   {'relation' in t ? <IconTable size={13} /> : <IconCode size={13} />}
                   {'relation' in t ? t.relation.name : t.title}
@@ -339,7 +373,7 @@ function Workspace({ state, setState }: { state: IAppState; setState: (state: IA
                   )}
                   {unsaved[t.id] > 0 && <i className="unsaved" aria-label={tr('ยังไม่ commit', 'Not committed')} />}
                 </button>
-                <button className="icon" aria-label={tr('ปิด tab', 'Close tab')} onClick={() => void closeTab(t)}>
+                <button className="icon" aria-label={tr('ปิด tab', 'Close tab')} onClick={() => void closeTabs([t])}>
                   <IconX size={12} />
                 </button>
               </div>

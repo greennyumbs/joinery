@@ -299,19 +299,22 @@ export class Database {
         rowMode: 'array',
         text: `SELECT n.nspname, c.relname, c.relkind::text, c.reltuples::bigint,
                  (SELECT coalesce(json_agg(a.attname ORDER BY a.attnum), '[]')
-                    FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped)
+                    FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
+                 (SELECT p.relname FROM pg_class p
+                    WHERE c.relispartition AND p.oid = pg_partition_root(c.oid) AND p.relnamespace = c.relnamespace)
                FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
                  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_(toast|temp)'
                ORDER BY 1, 2`,
       });
       const kinds: Record<string, TRelKind> = { v: 'view', m: 'matview', f: 'foreign' };
-      return rows.map(([schema, name, kind, estimate, columns]) => ({
+      return rows.map(([schema, name, kind, estimate, columns, parent]) => ({
         schema,
         name,
         kind: kinds[kind] ?? 'table',
         estimate: Number(estimate),
         columns: JSON.parse(columns),
+        parent: parent ?? undefined,
       }));
     });
   }

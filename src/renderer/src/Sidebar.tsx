@@ -10,8 +10,9 @@ import {
   IconPlus,
   IconTable,
 } from '@tabler/icons-react';
-import { useState, type DragEvent } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import { tr } from '../../shared/i18n';
+import { groupPartitions } from '../../shared/partitions';
 import type { IAppState, IConnection, IGroup, IRelation } from '../../shared/types';
 import { api } from './api';
 
@@ -43,7 +44,9 @@ const DRAG = 'application/x-connection';
 export function Sidebar(props: IProps) {
   const { state, sessions, current } = props;
   const [search, setSearch] = useState('');
-  const [closed, setClosed] = useState<string[]>([]);
+  /** Schemas start open and partitions closed; these are the ones the user switched. */
+  const [toggled, setToggled] = useState<string[]>([]);
+  const toggle = (key: string) => setToggled((all) => (all.includes(key) ? all.filter((k) => k !== key) : [...all, key]));
   const [over, setOver] = useState<string | null>(null);
   const needle = search.trim().toLowerCase();
 
@@ -95,10 +98,27 @@ export function Sidebar(props: IProps) {
 
   const groupOf = (c: IConnection) => (state.groups.some((g) => g.id === c.groupId) ? c.groupId : null);
   const found = state.connections.filter((c) => !needle || `${c.name} ${c.host} ${c.database}`.toLowerCase().includes(needle));
-  const relations = (current && sessions[current]?.relations) || [];
-  const schemas = Map.groupBy(
-    relations.filter((r) => !needle || r.name.toLowerCase().includes(needle)),
-    (r) => r.schema,
+  const relations = current ? sessions[current]?.relations : undefined;
+  const schemas = useMemo(
+    () => [...Map.groupBy(relations ?? [], (r) => r.schema)].map(([schema, items]) => ({ schema, tables: groupPartitions(items) })),
+    [relations],
+  );
+  const matches = (r: IRelation) => r.name.toLowerCase().includes(needle);
+  const isOpen = (r: IRelation) => props.openRelation === relationKey(r);
+
+  const relationRow = (r: IRelation, partitions?: { count: number; open: boolean; toggle: () => void }) => (
+    <div key={r.name} onContextMenu={() => props.onRelationMenu(r)} className={`row nested ${isOpen(r) ? 'selected' : ''}`}>
+      <button className="main" title={r.name} onClick={() => props.onOpenRelation(r)}>
+        {r.kind === 'table' ? <IconTable size={14} className="muted" /> : <IconEye size={14} className="muted" />}
+        <span>{r.name}</span>
+      </button>
+      {partitions && (
+        <button className="icon fold" aria-expanded={partitions.open} aria-label={tr(`Partition ของ ${r.name}`, `Partitions of ${r.name}`)} title={`${partitions.count.toLocaleString()} partition`} onClick={partitions.toggle}>
+          {partitions.count.toLocaleString()}
+          {partitions.open ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+        </button>
+      )}
+    </div>
   );
 
   return (
@@ -138,34 +158,38 @@ export function Sidebar(props: IProps) {
       </div>
       {current && sessions[current]?.status === 'open' && (
         <div className="relations">
-          {[...schemas].map(([schema, items]) => {
+          {schemas.map(({ schema, tables }) => {
             const key = `${current}:${schema}`;
-            const open = !!needle || !closed.includes(key);
+            const open = !!needle || !toggled.includes(key);
+            const shown = tables.filter((t) => matches(t.relation) || t.partitions.some(matches));
+            if (!shown.length) return null;
             return (
               <div key={key}>
                 <div className="row">
-                  <button className="main muted" aria-expanded={open} onClick={() => setClosed(open ? [...closed, key] : closed.filter((k) => k !== key))}>
+                  <button className="main muted" aria-expanded={open} onClick={() => toggle(key)}>
                     {open ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
                     <span>{schema}</span>
                   </button>
                 </div>
                 {open &&
-                  items.map((r) => (
-                    <div
-                      key={r.name}
-                      onContextMenu={() => props.onRelationMenu(r)}
-                      className={`row nested ${props.openRelation === relationKey(r) ? 'selected' : ''}`}
-                    >
-                      <button className="main" title={r.name} onClick={() => props.onOpenRelation(r)}>
-                        {r.kind === 'table' ? <IconTable size={14} className="muted" /> : <IconEye size={14} className="muted" />}
-                        <span>{r.name}</span>
-                      </button>
-                    </div>
-                  ))}
+                  shown.map(({ relation, partitions }) => {
+                    if (!partitions.length) return relationRow(relation);
+                    const id = `${current}:${relationKey(relation)}`;
+                    // A search that only partitions match has to show them.
+                    const unfolded = toggled.includes(id) || !matches(relation);
+                    // The one on screen stays in sight when its group is folded.
+                    const listed = partitions.filter(unfolded ? matches : isOpen);
+                    return (
+                      <div key={relation.name}>
+                        {relationRow(relation, { count: partitions.length, open: unfolded, toggle: () => toggle(id) })}
+                        {listed.length > 0 && <div className="members">{listed.map((r) => relationRow(r))}</div>}
+                      </div>
+                    );
+                  })}
               </div>
             );
           })}
-          {!relations.length && <p className="muted">{tr('ไม่มี table', 'No tables')}</p>}
+          {!relations?.length && <p className="muted">{tr('ไม่มี table', 'No tables')}</p>}
         </div>
       )}
     </nav>

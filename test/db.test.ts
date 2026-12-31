@@ -99,6 +99,8 @@ test('reads foreign keys, with composite ones in order and partitions left out',
     create table app.parts1 partition of app.parts for values from (0) to (9);
     create table app.child (y text, x int, u bigint references app.users, p int references app.parts,
       constraint z_pair foreign key (x, y) references app.pair (a, b));`);
+  const parents = (await db.listRelations('dev')).filter((r) => r.name.startsWith('parts')).map((r) => [r.name, r.parent]);
+  expect(parents).toEqual([['parts', undefined], ['parts1', 'parts']]);
   const { foreignKeys } = await db.structure('dev', 'app', 'child');
   expect(foreignKeys).toEqual([
     { columns: ['p'], schema: 'app', table: 'parts', targets: ['id'] },
